@@ -6,6 +6,7 @@ import {
   ChevronsUpDown,
   Plus,
   UserRoundPlus,
+  Search,
   Users,
   Radio,
   UserRound,
@@ -19,42 +20,91 @@ type Controls = { status?: Status; refresh: () => Promise<void>; toast: (text: s
 export function MyStatus({ status, refresh, toast, fold = false }: Controls & { fold?: boolean }) {
   const [busy, setBusy] = useState(false)
   const on = !!status?.online
+  const dialog = useRef<HTMLDialogElement>(null)
+  const action = on ? '下线' : '上线'
+  useEffect(() => {
+    dialog.current?.close()
+  }, [on, status?.id])
+  async function confirmStatus() {
+    if (!status || busy) return
+    setBusy(true)
+    try {
+      await command('profile', { name: status.name, online: !on })
+      await refresh()
+      toast(on ? '已下线，已停止局域网访问' : '已上线，局域网内可发现本机')
+    } catch (e) {
+      toast(String(e))
+    } finally {
+      dialog.current?.close()
+      setBusy(false)
+    }
+  }
   return (
-    <button
-      className="myStatus"
-      title={'我的状态 · ' + (on ? '在线，点击让所有本机工作室下线' : '离线，点击让所有本机工作室上线')}
-      aria-label={
-        on ? '我的状态：在线，点击让所有本机工作室下线' : '我的状态：离线，点击让所有本机工作室上线'
-      }
-      disabled={!status || busy}
-      onClick={async () => {
-        if (!status) return
-        setBusy(true)
-        try {
-          await command('profile', { name: status.name, online: !on })
-          await refresh()
-          toast(on ? '已下线，已停止局域网访问' : '已上线，局域网内可发现本机')
-        } catch (e) {
-          toast(String(e))
-        } finally {
-          setBusy(false)
-        }
-      }}
-    >
-      <span className="statusIcon">
-        <UserRound />
-        <i className={'lanDot ' + (on ? 'on' : '')} />
-      </span>
-      {!fold && (
-        <>
-          <span>
-            <b>{status?.name || '本机'}</b>
-            <small>我的状态 · {busy ? '切换中' : on ? '在线' : '离线'}</small>
-          </span>
-          <Radio />
-        </>
+    <>
+      <button
+        type="button"
+        className="myStatus"
+        title={'我的状态 · ' + (on ? '在线' : '离线') + '，点击查看切换选项'}
+        aria-label={'我的状态 · ' + (on ? '在线' : '离线')}
+        aria-haspopup="dialog"
+        disabled={!status || busy}
+        onClick={() => dialog.current?.showModal()}
+      >
+        <span className="statusIcon">
+          <UserRound />
+          <i className={'lanDot ' + (on ? 'on' : '')} />
+        </span>
+        {!fold && (
+          <>
+            <span>
+              <b>{status?.name || '本机'}</b>
+              <small>我的状态 · {busy ? '切换中' : on ? '在线' : '离线'}</small>
+            </span>
+            <Radio />
+          </>
+        )}
+      </button>
+      {createPortal(
+        <dialog
+          ref={dialog}
+          className="statusDialog"
+          aria-labelledby="statusTitle"
+          aria-describedby="statusImpact"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') e.stopPropagation()
+          }}
+          onCancel={(e) => {
+            if (busy) e.preventDefault()
+          }}
+        >
+          <h2 id="statusTitle">确认让所有本机工作室{action}？</h2>
+          <p id="statusImpact">
+            {on
+              ? '下线后，成员将暂时无法访问本机的项目和共享文件。重新上线后恢复访问。'
+              : '上线后，同一局域网内的设备可以发现本机，成员可访问已获授权的项目和共享文件。'}
+          </p>
+          <div>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => dialog.current?.close()}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className={'btn ' + (on ? 'offlineConfirm' : 'primary')}
+              disabled={busy}
+              onClick={confirmStatus}
+            >
+              {busy ? '切换中…' : '确认' + action}
+            </button>
+          </div>
+        </dialog>,
+        document.body,
       )}
-    </button>
+    </>
   )
 }
 export function StudioMenu({
@@ -65,6 +115,8 @@ export function StudioMenu({
   joined,
   host,
   onJoin,
+  onFind,
+  onShare,
   onLocal,
   disabled,
 }: {
@@ -75,6 +127,8 @@ export function StudioMenu({
   joined: boolean
   host: string
   onJoin: (id: string) => void
+  onFind: () => void
+  onShare: () => void
   onLocal: (sample: boolean) => void
   disabled: boolean
 }) {
@@ -87,7 +141,7 @@ export function StudioMenu({
   const local = directory.rows.find((r) => r.id === directory.active)!
   const hosts = status?.hosts ?? []
   const current = hosts.find((h) => h.id === host) ?? hosts[0]
-  const title = joined ? current?.name || '协作项目' : example ? '示例工作室' : local.name
+  const title = joined ? current?.name || '加入工作室' : example ? '示例工作室' : local.name
   const role = joined ? (current ? '协作者' : '尚未加入工作室') : example ? '示例' : '管理员'
   useEffect(() => {
     function close(e: MouseEvent) {
@@ -153,6 +207,12 @@ export function StudioMenu({
               {!joined && !example && row.id === local.id && <Check />}
             </button>
           ))}
+          {native && !joined && !example && (
+            <button className="addStudio" onClick={onShare}>
+              <Users />
+              分享工作室
+            </button>
+          )}
           <button
             className="addStudio"
             onClick={() => {
@@ -179,6 +239,10 @@ export function StudioMenu({
                   {joined && current?.id === h.id && <Check />}
                 </button>
               ))}
+              <button className="addStudio" onClick={onFind}>
+                <Search />
+                查找已授权项目
+              </button>
               <button className="addStudio" onClick={() => onJoin('')}>
                 <UserRoundPlus />
                 通过邀请加入

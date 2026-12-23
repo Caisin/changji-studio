@@ -15,6 +15,7 @@ const click = (name) => p.getByRole('button', { name, exact: true }).last().clic
 try {
   await p.addInitScript(() => {
     window.isTauri = true
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} }
     localStorage.setItem('mode', 'real')
     const peer = { id: '451509ca1210ad8b'.repeat(4), name: '夏雨的 Mac', ip: '192.168.1.55' }
     const status = (window.deviceStatus = {
@@ -86,6 +87,8 @@ try {
     ].join('-')
     const shared = (window.testShared = {
       rev: 'v1',
+      mine: ['r1'],
+      memberId: 'm1',
       rights: { remote: rights, second: Object.fromEntries(Object.keys(rights).map((k) => [k, false])) },
       db: {
         ...structuredClone(db),
@@ -109,6 +112,7 @@ try {
         ],
       },
     })
+    const defaults = {}
     const batches = { m1: {}, m2: { local: { ...rights }, p4: { ...rights, export: false } } }
     const projects = [
       '春日来信',
@@ -174,7 +178,11 @@ try {
             roster = payload.members.map((member) => ({ key: member, kind: 'member', member }))
             return null
           case 'member_rights':
-            return structuredClone(batches[payload.member])
+            return structuredClone(
+              payload.withDefault
+                ? { projects: batches[payload.member], automatic: defaults[payload.member] ?? null }
+                : batches[payload.member],
+            )
           case 'batch_members':
             for (const row of payload.members) {
               if (payload.revoke) delete batches[row.id][payload.pid]
@@ -182,6 +190,11 @@ try {
             }
             return null
           case 'batch_rights':
+            if (payload.stopAutomatic) {
+              delete defaults[payload.member]
+              return null
+            }
+            if (payload.allProjects) defaults[payload.member] = payload.rights
             for (const row of payload.projects) {
               if (payload.revoke) delete batches[payload.member][row.id]
               else batches[payload.member][row.id] = payload.rights
@@ -241,32 +254,6 @@ try {
                     { name: '场景设计', folder: true },
                     { name: '分镜表.xlsx', folder: false, size: 183000, time: 1772980012 },
                   ],
-            }
-          case 'tasks':
-            return {
-              rev: 4,
-              stats: { projects: 1, episodes: 8, completed: 0, tasks: 1 },
-              projects: [
-                {
-                  id: 'remote',
-                  title: '烟雨长河',
-                  code: 'AIGC-321',
-                  episodes: 8,
-                  stage: 'active',
-                  start: '2026-02-01',
-                },
-              ],
-              rows: [
-                {
-                  id: 't1',
-                  name: '夏雨',
-                  pid: 'remote',
-                  title: '烟雨长河',
-                  day: '2026-02-09',
-                  notes: '确认分镜',
-                  done: false,
-                },
-              ],
             }
           default:
             return { count: 1 }
@@ -593,11 +580,32 @@ try {
   })
   console.log('按项目、按成员批量移除授权通过，含未加入跳过、跨搜索核对、取消、窄屏与授权数量刷新')
 
+  await p.locator('.studioSwitch .space').click()
+  await click('分享工作室')
+  await p.getByText('已加入 0 / 10 个项目').waitFor()
+  assert.ok(await p.getByLabel('仅勾选项目').isChecked())
+  await p.getByLabel('全部项目（含后续新增）', { exact: true }).check()
+  assert.equal(await p.locator('.batchRow.picked').count(), 10)
+  await click('设置全部项目权限')
+  await p.getByRole('dialog', { name: '分享整个工作室' }).waitFor()
+  await click('取消修改')
+  assert.equal(await p.evaluate(() => window.calls.filter((c) => c.payload?.allProjects).length), 0)
+  await click('设置全部项目权限')
+  await click('仅查看')
+  await click('确认应用到 全部项目（含后续新增）')
+  await p.getByText('已加入 10 / 10 个项目').waitFor()
+  await p.locator('.autoShare').filter({ hasText: '仅查看' }).waitFor()
+  if (await p.locator('.toast').isVisible()) await p.locator('.toast').click()
+  await p.screenshot({ path: '.evidence/studio-permissions.png' })
+  await click('停止自动分享')
+  await p.locator('.autoShare').waitFor({ state: 'hidden' })
+  assert.equal(await p.locator('.batchRow .assigned').count(), 10)
+  console.log('分享工作室通过，默认勾选模式、全部项目授权、预览取消、停止自动分享保留现有项目')
   await p.locator('.nav').filter({ hasText: '剧本池' }).click()
   await p.evaluate((link) => (window.deviceStatus.pending = link), link)
   await click('确认加入')
   await p.locator('.memberStats').waitFor()
-  assert.deepEqual(await p.locator('.memberStats b').allTextContents(), ['1', '8', '1', '0'])
+  assert.deepEqual(await p.locator('.memberStats b').allTextContents(), ['2', '20', '1', '0'])
   assert.equal(await p.getByText('我的本机项目').count(), 0)
   assert.equal(await p.getByText('工作室设置').count(), 0)
   assert.equal(
@@ -606,7 +614,7 @@ try {
   )
   assert.equal(await p.locator('.poolRemove').count(), 0)
   assert.equal(await p.getByText('备注与授权').count(), 0)
-  assert.equal(await p.locator('.sharedProject').count(), 1)
+  assert.equal(await p.locator('.sharedProject').count(), 2)
   assert.ok(
     await p.evaluate(() =>
       window.calls.some(
@@ -634,10 +642,18 @@ try {
   await p.locator('.lanTask textarea').fill('已核对')
   await p.locator('.lanTask input').check()
   await click('同步进度')
-  const report = await p.evaluate(() => window.calls.find((c) => c.op === 'report'))
-  assert.equal(report.payload.done, true)
-  assert.equal(report.payload.rev, 4)
-  assert.match(await p.locator('.sharedProject').innerText(), /AIGC321/)
+  await p.waitForFunction(() => window.testShared.db.tasks[0].notes === '已核对')
+  const report = await p.evaluate(() => window.calls.find((c) => c.op === 'shared_save'))
+  assert.equal(report.payload.tasks[0].done, true)
+  assert.equal(report.payload.rev, 'v1')
+  // The assignment editor deliberately locks completed work. Reopen this same
+  // task through the shared snapshot before exercising reassignment.
+  await click('已完成')
+  await p.locator('.lanTask input').uncheck()
+  await click('同步进度')
+  await p.getByRole('button', { name: '回报进度', exact: true }).waitFor()
+  assert.equal(await p.evaluate(() => window.testShared.db.tasks[0].done), false)
+  assert.match(await p.locator('.sharedProject').first().innerText(), /AIGC321/)
   await click('共享文件')
   await p.getByText('分镜表.xlsx', { exact: true }).waitFor()
   assert.equal(await p.getByText('我的共享', { exact: true }).count(), 0)
@@ -648,17 +664,40 @@ try {
   await p.locator('.studioSwitch .space').click()
   await p.locator('.studioPopover button').filter({ hasText: '海岸制作工作室' }).click()
   await p.locator('.remoteApp .kpis').waitFor()
-  await click('协作项目')
+  assert.equal(await p.locator('aside .nav').filter({ hasText: '协作项目' }).count(), 0)
+  await click('我的任务')
   await p.locator('.memberStats').waitFor()
   assert.equal(await p.locator('.joinBox').count(), 0)
   await click('返回本机工作室')
   await p.getByText('我的本机项目', { exact: true }).first().waitFor()
   await p.locator('.studioSwitch .space').filter({ hasText: '管理员' }).waitFor()
-  await p.locator('.myStatus').click()
-  await p.locator('.myStatus').filter({ hasText: '离线' }).waitFor()
-  await p.locator('.myStatus').click()
-  await p.locator('.myStatus').filter({ hasText: '在线' }).waitFor()
-  await click('协作项目')
+  assert.equal(await p.locator('aside .nav').filter({ hasText: '协作项目' }).count(), 0)
+  const statusButton = p.locator('.myStatus')
+  const profileCount = () => p.evaluate(() => window.calls.filter((c) => c.op === 'profile').length)
+  const changesBefore = await profileCount()
+  await statusButton.click()
+  const offlinePrompt = p.getByRole('dialog', { name: '确认让所有本机工作室下线？' })
+  await offlinePrompt.waitFor()
+  await p.screenshot({ path: '.evidence/status-confirm.png' })
+  await offlinePrompt.getByRole('button', { name: '取消' }).click()
+  assert.equal(await profileCount(), changesBefore)
+  await statusButton.click()
+  await p.keyboard.press('Escape')
+  await offlinePrompt.waitFor({ state: 'hidden' })
+  assert.equal(await profileCount(), changesBefore)
+  await statusButton.click()
+  await click('确认下线')
+  await statusButton.filter({ hasText: '离线' }).waitFor()
+  await statusButton.click()
+  await p.getByRole('dialog', { name: '确认让所有本机工作室上线？' }).waitFor()
+  assert.equal(await profileCount(), changesBefore + 1)
+  await click('确认上线')
+  await statusButton.filter({ hasText: '在线' }).waitFor()
+  assert.equal(await profileCount(), changesBefore + 2)
+  await p.locator('.studioSwitch .space').click()
+  await click('查找已授权项目')
+  assert.equal(await p.locator('aside .nav').filter({ hasText: '协作项目' }).count(), 0)
+  console.log('底部状态二次确认、取消、Escape、上下线单次提交、侧栏精简与工作室入口通过')
   await p.locator('.memberStats').waitFor()
   await click('制作总览')
   await p.locator('.remoteApp .kpis').waitFor()
@@ -727,6 +766,27 @@ try {
   })
   await p.getByTitle('刷新协作工作室').click()
   await p.locator('.scopeNote').filter({ hasText: '1 个项目' }).waitFor()
+  await p.evaluate(() => {
+    const d = window.testShared
+    d.rights.remote = Object.fromEntries(Object.keys(d.rights.remote).map((k) => [k, false]))
+    d.mine = []
+    d.db.tasks = []
+    d.rev += 'locked'
+  })
+  await p.getByTitle('刷新协作工作室').click()
+  await p.locator('aside .nav').filter({ hasText: '制作排期' }).waitFor({ state: 'hidden' })
+  await p.locator('.remoteApp .kpis').waitFor()
+  assert.equal(
+    await p
+      .locator('aside .nav')
+      .filter({ hasText: /资产组|剪辑组|交片日历|完成结项|成员权限|数据管理|剧本池/ })
+      .count(),
+    0,
+  )
+  assert.equal(await p.getByRole('button', { name: '导出 Excel' }).count(), 0)
+  if (await p.locator('.toast').isVisible()) await p.locator('.toast').click()
+  await p.screenshot({ path: '.evidence/member-readonly.png' })
+  console.log('权限变更后页面回退与菜单收缩通过')
   await click('返回本机工作室')
   await p.getByText('我的本机项目', { exact: true }).first().waitFor()
   console.log('成员权限保存、授权总览、只读详情、编辑派单、日历、搜索、撤权后刷新和返回本机通过')

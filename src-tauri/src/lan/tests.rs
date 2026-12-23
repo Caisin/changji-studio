@@ -800,20 +800,37 @@ fn two_of_ten_shared_projects_enforce_scoped_reads_writes_exports_and_revocation
         .find(|p| p["kind"] == "device")
         .unwrap();
     assert_eq!(device["rights"], ro);
+    let unused = host.action("issue", json!({"pid":"p2","ip":"127.0.0.1"}), vec![])?;
     host.action("revoke", json!({"pid":"p2","key":keys[1]}), vec![])?;
-    assert_eq!(read("shared_view")?["rights"]["p2"], ro);
-    host.action("revoke", json!({"pid":"p2","key":device["key"]}), vec![])?;
+    for old in [&issued, &unused] {
+        assert!(a
+            .action("join", json!({"link":old["link"]}), vec![])
+            .is_err());
+    }
     assert!(read("shared_view").is_err());
     host.action("add_members", json!({"pid":"p2","members":["m1"]}), vec![])?;
     let again = read("shared_view")?;
     assert_eq!(again["rights"]["p2"]["report"], true);
     assert_eq!(again["rights"]["p2"]["assign"], false);
     host.action("add_members", json!({"pid":"p1","members":["m1"]}), vec![])?;
+    let old = host.action("issue", json!({"pid":"p1","ip":"127.0.0.1"}), vec![])?;
     let latest = read("shared_view")?;
     let revoke = json!({"member":"m1","projects":[{"id":"p1","before":latest["rights"]["p1"]},{"id":"p2","before":latest["rights"]["p2"]}],"revoke":true});
     assert_eq!(host.action("batch_rights", revoke, vec![])?, json!({}));
     assert!(read("shared_view").is_err());
     assert!(read("shared_export").is_err());
+    assert!(a
+        .action("join", json!({"link":old["link"]}), vec![])
+        .is_err());
+    let fresh = host.action("issue", json!({"pid":"p1","ip":"127.0.0.1"}), vec![])?;
+    a.action("join", json!({"link":fresh["link"]}), vec![])?;
+    assert_eq!(
+        read("shared_view")?["db"]["projects"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     host.profile("制作", false)?;
     Ok(())
 }
@@ -876,5 +893,107 @@ fn batch_members_updates_only_selected_people_in_one_project() -> Result<()> {
         assert_eq!(read(&host, mid)?, second);
     }
     assert_eq!(read(&host, "m3")?, other);
+    Ok(())
+}
+
+#[test]
+fn studio_defaults_follow_new_projects_and_preserve_exceptions() -> Result<()> {
+    let (home, mut store, mut db, _) = crate::tests::fixture()?;
+    db["members"] =
+        json!([{"id":"m1","group":"a0","name":"夏雨"},{"id":"m2","group":"a0","name":"林清"}]);
+    store.commit(db, None, None)?;
+    let host = node(home.path())?;
+    let ro = json!({"report":false,"details":false,"team":false,"assign":false,"edit":false,"deliver":false,"export":false});
+    let read = |h: &Arc<Lan>, mid: &str| {
+        h.action(
+            "member_rights",
+            json!({"member":mid,"withDefault":true}),
+            vec![],
+        )
+    };
+    let add = |store: &mut Store, id: &str| -> Result<()> {
+        let mut db = store.load()?.db;
+        let mut p = db["projects"][0].clone();
+        p["id"] = json!(id);
+        p["code"] = json!(format!("AIGC{id}"));
+        p["files"] = json!([]);
+        db["projects"].as_array_mut().unwrap().push(p);
+        store.commit(db, None, None)?;
+        Ok(())
+    };
+    let selected = json!({"member":"m2","projects":[{"id":"p1","before":null}],"rights":ro});
+    host.action("batch_rights", selected, vec![])?;
+    let all = json!({"member":"m1","projects":[{"id":"p1","before":null}],"rights":ro,"allProjects":true,"previousDefault":null});
+    host.action("batch_rights", all.clone(), vec![])?;
+    add(&mut store, "p2")?;
+    let rows = host.action("invites", json!({"pid":"p2"}), vec![])?;
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["member"], "m1");
+    assert_eq!(rows[0]["rights"], ro);
+    assert!(host.action("batch_rights", all, vec![]).is_err());
+    host.action(
+        "batch_members",
+        json!({"pid":"p1","members":[{"id":"m1","before":ro}],"revoke":true}),
+        vec![],
+    )?;
+    drop(host);
+    let host = node(home.path())?;
+    add(&mut store, "p3")?;
+    let peer = "a".repeat(64);
+    host.config.lock().unwrap().save(Contact {
+        id: peer.clone(),
+        member: "m1".into(),
+        alias: "成员设备".into(),
+        inbox: false,
+        access: 0,
+    })?;
+    host.config.lock().unwrap().online = true;
+    let view = host.shared(&peer, &json!({"op":"shared_view"}), host.epoch.load(SeqCst))?;
+    assert_eq!(view["rights"], json!({"p2":ro,"p3":ro}));
+    assert_eq!(view["db"]["projects"].as_array().unwrap().len(), 2);
+    assert!(host
+        .shared(
+            &peer,
+            &json!({"op":"shared_export"}),
+            host.epoch.load(SeqCst)
+        )
+        .is_err());
+    assert_eq!(
+        read(&host, "m1")?,
+        json!({"automatic":ro,"projects":{"p2":ro,"p3":ro}})
+    );
+    assert_eq!(
+        read(&host, "m2")?,
+        json!({"automatic":null,"projects":{"p1":ro}})
+    );
+    host.action(
+        "batch_rights",
+        json!({"member":"m1","stopAutomatic":true,"previousDefault":ro}),
+        vec![],
+    )?;
+    add(&mut store, "p4")?;
+    assert_eq!(
+        read(&host, "m1")?,
+        json!({"automatic":null,"projects":{"p2":ro,"p3":ro}})
+    );
+    let projects = json!([{"id":"p1","before":null},{"id":"p2","before":ro},{"id":"p3","before":ro},{"id":"p4","before":null}]);
+    host.action("batch_rights",json!({"member":"m1","allProjects":true,"previousDefault":null,"rights":ro,"projects":projects}),vec![])?;
+    let mut db = store.load()?.db;
+    db["projects"][0]["deletedAt"] = json!("2026-12-23T00:00:00Z");
+    store.commit(db, None, None)?;
+    let revoke = json!({"member":"m1","allProjects":true,"previousDefault":ro,"revoke":true,"projects":[{"id":"p2","before":ro},{"id":"p3","before":ro},{"id":"p4","before":ro}]});
+    host.action("batch_rights", revoke, vec![])?;
+    let mut db = store.load()?.db;
+    db["projects"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("deletedAt");
+    store.commit(db, None, None)?;
+    add(&mut store, "p5")?;
+    assert_eq!(read(&host, "m1")?, json!({"automatic":null,"projects":{}}));
+    assert_eq!(
+        read(&host, "m2")?,
+        json!({"automatic":null,"projects":{"p1":ro}})
+    );
     Ok(())
 }

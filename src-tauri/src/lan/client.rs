@@ -249,6 +249,11 @@ impl Lan {
                     access.revoke_device(id)?;
                 }
                 let mut cfg = self.config.lock().unwrap();
+                if !row.member.is_empty()
+                    && cfg.contacts.get(id).is_none_or(|c| c.member != row.member)
+                {
+                    access.reconcile_invites(id, &row.member)?;
+                }
                 cfg.save(row)?;
                 access.prune_rules(&cfg)?;
             }

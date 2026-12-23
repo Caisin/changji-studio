@@ -401,15 +401,9 @@
   border-top: 1px solid #e5e0fe;
   padding-top: 9px;
 }
-.memberHome {
-  height: 100vh;
-  overflow: auto;
-  background: var(--bg);
-}
 .memberWrap {
-  max-width: 1080px;
+  max-width: 1360px;
   margin: 0 auto;
-  padding: 36px;
 }
 .memberWrap .card > p {
   margin-top: 10px;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   type Grant,
   type Peer,
@@ -12,7 +12,6 @@ import {
 } from './lanApi'
 import { SharedFiles, SharingSettings } from './Shares'
 import {
-  Clapperboard,
   Plus,
   Network,
   Radio,
@@ -40,6 +39,7 @@ import { type DB, projectCode, groupName, stages, type Stage, empty } from './mo
 import { native } from './io'
 import './lan.css'
 import {
+  type useSharedWorkspace,
   BatchPermissions,
   BatchRightsActions,
   type BatchSave,
@@ -48,34 +48,6 @@ import {
   rightsLabel,
   participant,
 } from './ProjectRights'
-type Job = {
-  report?: boolean
-  id: string
-  title: string
-  code: string
-  day: string
-  end?: string
-  step?: string
-  notes: string
-  done: boolean
-  helper: boolean
-  name: string
-  pid: string
-}
-type Board = {
-  rev: string
-  rows: Job[]
-  projects: {
-    id: string
-    title: string
-    code: string
-    stage: Stage
-    start: string
-    film: string
-    episodes: number
-  }[]
-  stats: { projects: number; episodes: number; tasks: number; completed: number }
-}
 export function useLan(enabled = true) {
   const [status, set] = useState<Status>(),
     [error, fail] = useState('')
@@ -487,7 +459,6 @@ function ShareBrowser({ db, lan, toast, remoteOnly = false }: PageProps & { remo
 }
 function PeerPanel({
   peer: p,
-  memberOnly = false,
   startPath,
   suggest = '',
   db,
@@ -495,7 +466,6 @@ function PeerPanel({
   refresh,
 }: {
   peer: Peer
-  memberOnly?: boolean
   startPath?: string[]
   suggest?: string
   db: DB
@@ -511,7 +481,7 @@ function PeerPanel({
     ...p.grant,
     member: p.grant?.member || suggest,
   })
-  const [tab, choose] = useState(startPath ? 'files' : memberOnly ? 'tasks' : 'grant'),
+  const [tab, choose] = useState(startPath ? 'files' : 'grant'),
     [rights, allow] = useState<Share>(),
     [err, error] = useState(''),
     [busy, working] = useState(false),
@@ -520,9 +490,6 @@ function PeerPanel({
     [files, list] = useState<Entry[]>([]),
     [selection, select] = useState(''),
     [dialog, ask] = useState<{ op: string; name: string; to: string }>()
-  const [focus, focusProject] = useState('')
-  const [board, load] = useState<Board>(),
-    [draft, edit] = useState<{ job: Job; rev: string }>()
   const locked = useRef(false)
   const writable = rights?.access === 2,
     selected = files.find((x) => x.name === selection)
@@ -531,7 +498,6 @@ function PeerPanel({
     if (!active) {
       allow(undefined)
       list([])
-      load(undefined)
       return
     }
     let stop = false,
@@ -540,12 +506,8 @@ function PeerPanel({
       if (reading || locked.current) return
       reading = true
       try {
-        const info = await command<Share>(memberOnly ? 'resume' : 'hello', { id })
+        const info = await command<Share>('hello', { id })
         if (stop) return
-        if (!info.tasks) {
-          load(undefined)
-          edit(undefined)
-        }
         if (tab === 'files' && info.access) {
           const v = await command<{ rows: Entry[]; access?: number }>('list', { id, path })
           if (stop) return
@@ -558,16 +520,11 @@ function PeerPanel({
         }
         allow(info)
         if (tab === 'files' && !info.access) list([])
-        if (tab === 'tasks' && info.tasks) {
-          const v = await command<Board>('tasks', { id })
-          if (!stop) load(v)
-        }
         if (!stop) error('')
       } catch (e) {
         if (!stop) {
           error(String(e))
           allow(undefined)
-          load(undefined)
           list([])
           if (tab === 'files' && path.length) changePath([])
         }
@@ -581,7 +538,7 @@ function PeerPanel({
       stop = true
       clearInterval(t)
     }
-  }, [id, active, path, tab, revision, memberOnly])
+  }, [id, active, path, tab, revision])
   function changePath(next: string[]) {
     allow(undefined)
     cd(next)
@@ -601,7 +558,6 @@ function PeerPanel({
       })
       if (result === null && op !== 'grant') return
       ask(undefined)
-      edit(undefined)
       select('')
       toast(result?.warning || label || (result?.count ? '已传输 ' + result.count + ' 项' : '操作完成'))
       await refresh()
@@ -643,66 +599,53 @@ function PeerPanel({
   })
   return (
     <>
-      {memberOnly ? (
-        <div className="lanLine projectToolbar">
-          <h2>我的项目</h2>
-          <div className="spacer" />
-          <button className="lite" disabled={busy} onClick={() => bump((v) => v + 1)}>
-            <RefreshCw />
-            刷新项目
-          </button>
+      <div className="lanLine">
+        <span className="lanBadge">
+          <UserRound />
+        </span>
+        <div>
+          <h2>{p.grant?.alias || rights?.name || p.name || peerLabel(p)}</h2>
+          <small>
+            {active ? (rights?.name || p.name) + ' · ' + p.ip : '离线'} · {fingerprint(id)}
+          </small>
         </div>
-      ) : (
-        <>
-          <div className="lanLine">
-            <span className="lanBadge">
-              <UserRound />
-            </span>
-            <div>
-              <h2>{p.grant?.alias || rights?.name || p.name || peerLabel(p)}</h2>
-              <small>
-                {active ? (rights?.name || p.name) + ' · ' + p.ip : '离线'} · {fingerprint(id)}
-              </small>
-            </div>
-            <div className="spacer" />
-            {active && (
-              <button
-                className="btn primary"
-                disabled={busy || !rights?.inbox}
-                title={rights?.inbox ? '直接发送至对方收件箱' : '请对方开启收件权限'}
-                onClick={() => act('send')}
-              >
-                <Send />
-                {rights?.inbox ? '发送文件' : '对方未开启收件'}
-              </button>
-            )}
-          </div>
-          <div className="lanTabs">
-            {[
-              ['grant', '备注与授权'],
-              ['files', '对方的共享'],
-            ]
-              .filter(([key]) => !startPath || key === 'files')
-              .map(([key, label]) => (
-                <button
-                  key={key}
-                  className={tab === key ? 'selected' : ''}
-                  disabled={busy}
-                  onClick={() => {
-                    choose(key)
-                    ask(undefined)
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            <div className="spacer" />
-            <button className="icon" title="刷新" onClick={() => bump((x) => x + 1)}>
-              <RefreshCw />
+        <div className="spacer" />
+        {active && (
+          <button
+            className="btn primary"
+            disabled={busy || !rights?.inbox}
+            title={rights?.inbox ? '直接发送至对方收件箱' : '请对方开启收件权限'}
+            onClick={() => act('send')}
+          >
+            <Send />
+            {rights?.inbox ? '发送文件' : '对方未开启收件'}
+          </button>
+        )}
+      </div>
+      <div className="lanTabs">
+        {[
+          ['grant', '备注与授权'],
+          ['files', '对方的共享'],
+        ]
+          .filter(([key]) => !startPath || key === 'files')
+          .map(([key, label]) => (
+            <button
+              key={key}
+              className={tab === key ? 'selected' : ''}
+              disabled={busy}
+              onClick={() => {
+                choose(key)
+                ask(undefined)
+              }}
+            >
+              {label}
             </button>
-          </div>
-        </>
-      )}
+          ))}
+        <div className="spacer" />
+        <button className="icon" title="刷新" onClick={() => bump((x) => x + 1)}>
+          <RefreshCw />
+        </button>
+      </div>
       {err && <p className="lanErr">{err}</p>}
       {tab === 'grant' ? (
         <div className="lanGrant">
@@ -783,7 +726,7 @@ function PeerPanel({
         <p>设备已离线，重新上线后可继续操作。</p>
       ) : !rights ? (
         <p>{err ? '请检查网络或刷新。' : '正在连接…'}</p>
-      ) : tab === 'files' ? (
+      ) : (
         <>
           {!rights.access ? (
             <p>请让对方在「备注与授权」中为本机开放共享目录。</p>
@@ -914,126 +857,176 @@ function PeerPanel({
             </>
           )}
         </>
-      ) : !rights.tasks ? (
-        <p>暂无可访问的项目，请联系创建人发送项目邀请。</p>
-      ) : !board ? (
-        <p>正在读取任务…</p>
-      ) : (
-        <>
-          <div className="memberStats">
-            {[
-              ['已加入项目', board.stats.projects],
-              ['项目总集数', board.stats.episodes],
-              ['我的制作任务', board.stats.tasks],
-              ['已完成任务', board.stats.completed],
-            ].map(([name, n]) => (
-              <div key={name}>
-                <small>{name}</small>
-                <b>{n}</b>
-              </div>
-            ))}
-          </div>
-          <div className="collabProjects">
-            {board.projects.map((project) => (
-              <button
-                type="button"
-                key={project.id}
-                className="sharedProject"
-                aria-pressed={focus === project.id}
-                onClick={() => {
-                  focusProject(focus === project.id ? '' : project.id)
-                  edit(undefined)
-                }}
-              >
-                <span className="projectCode">{projectCode(project.code || '') || '未编号'}</span>
-                <span className="lanState">{stages[project.stage]}</span>
-                <b>{project.title}</b>
-                <small>
-                  {project.episodes} 集 · {project.film || project.start}
-                </small>
-              </button>
-            ))}
-          </div>
-          <div className="lanLine memberJobs">
-            <h2>我的任务</h2>
-            <div className="spacer" />
-            {focus ? (
-              <button className="lite" onClick={() => focusProject('')}>
-                显示全部任务
-              </button>
-            ) : (
-              <small>点击项目筛选任务</small>
-            )}
-          </div>
-          {!board.rows.some((t) => !focus || t.pid === focus) && <p>暂时没有分给你的制作任务。</p>}
-          {board.rows
-            .filter((t) => !focus || t.pid === focus)
-            .map((t) => (
-              <div className="lanTask" key={t.id}>
-                <div className="lanLine">
-                  <b>
-                    {t.title} · {t.step || '制作任务'}
-                  </b>
-                  <small>
-                    {t.name} · {t.helper ? '协作' : '负责'} · {t.day}
-                    {t.end && ' 至 ' + t.end}
-                  </small>
-                  <div className="spacer" />
-                  {t.report === false ? (
-                    <small>只读</small>
-                  ) : (
-                    <button className="lite" onClick={() => edit({ job: t, rev: board.rev })}>
-                      {t.done ? '已完成' : '回报进度'}
-                    </button>
-                  )}
-                </div>
-                {t.report !== false && draft?.job.id === t.id ? (
-                  <>
-                    <textarea
-                      rows={3}
-                      maxLength={2000}
-                      value={draft.job.notes}
-                      onChange={(e) => edit({ ...draft, job: { ...draft.job, notes: e.target.value } })}
-                    />
-                    <div className="lanLine">
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={draft.job.done}
-                          onChange={(e) =>
-                            edit({ ...draft, job: { ...draft.job, done: e.target.checked } })
-                          }
-                        />{' '}
-                        已完成
-                      </label>
-                      <div className="spacer" />
-                      <button onClick={() => edit(undefined)}>取消</button>
-                      <button
-                        className="btn primary"
-                        disabled={busy || draft.rev !== board.rev}
-                        onClick={() =>
-                          act(
-                            'report',
-                            { task: t.id, rev: draft.rev, done: draft.job.done, notes: draft.job.notes },
-                            '已同步给对方',
-                          )
-                        }
-                      >
-                        同步进度
-                      </button>
-                    </div>
-                    {draft.rev !== board.rev && (
-                      <p className="lanErr">工作室已更新，请保留备注，取消后重新编辑。</p>
-                    )}
-                  </>
-                ) : (
-                  <p>{t.notes}</p>
-                )}
-              </div>
-            ))}
-        </>
       )}
       {busy && <p className="lanBusy">正在处理，请等待完成…</p>}
+    </>
+  )
+}
+type SharedWorkspace = ReturnType<typeof useSharedWorkspace>
+function PersonalTasks({ shared, toast }: { shared: SharedWorkspace; toast: PageProps['toast'] }) {
+  const [focus, focusProject] = useState('')
+  const [busy, working] = useState(false)
+  const [draft, edit] = useState<{ job: { done: boolean; notes: string; id: string }; rev: string }>()
+  const view = shared.data
+  useEffect(() => {
+    if (!view?.db.projects.some((p) => p.id === focus)) focusProject('')
+  }, [view, focus])
+  if (!view) return <p>{shared.error || '正在读取已授权的项目…'}</p>
+  const { db, mine, rights, memberId, rev } = view
+  const byId = new Map(db.projects.map((p) => [p.id, p]))
+  const own = new Set(mine)
+  const name = db.members.find((m) => m.id === memberId)?.name || '本人'
+  const rows = db.tasks
+    .filter((t) => own.has(t.id) && byId.get(t.pid)?.stage === 'active')
+    .map((t) => ({
+      ...t,
+      title: byId.get(t.pid)!.title,
+      report: !!rights[t.pid]?.report,
+      helper: memberId ? memberId !== t.assignee : !t.assignee,
+      name,
+    }))
+  const board = {
+    rev,
+    projects: db.projects,
+    rows,
+    stats: {
+      projects: db.projects.length,
+      episodes: db.projects.reduce((n, p) => n + p.episodes, 0),
+      tasks: rows.length,
+      completed: rows.filter((t) => t.done).length,
+    },
+  }
+  async function report(id: string) {
+    if (busy || !draft || draft.rev !== rev) return
+    const next = structuredClone(db)
+    const task = next.tasks.find((t) => t.id === id)
+    if (!task || !own.has(id) || !rights[task.pid]?.report) return
+    task.notes = draft.job.notes
+    task.done = draft.job.done
+    working(true)
+    try {
+      await shared.save(next)
+      edit(undefined)
+      toast('已同步给对方')
+    } catch (e) {
+      toast(String(e))
+    } finally {
+      working(false)
+    }
+  }
+  return (
+    <>
+      <div className="lanLine projectToolbar">
+        <h2>我的项目</h2>
+        <div className="spacer" />
+        <button className="lite" disabled={busy} onClick={() => shared.refresh(true)}>
+          <RefreshCw />
+          刷新项目
+        </button>
+      </div>
+      <div className="memberStats">
+        {[
+          ['已加入项目', board.stats.projects],
+          ['项目总集数', board.stats.episodes],
+          ['我的制作任务', board.stats.tasks],
+          ['已完成任务', board.stats.completed],
+        ].map(([name, n]) => (
+          <div key={name}>
+            <small>{name}</small>
+            <b>{n}</b>
+          </div>
+        ))}
+      </div>
+      <div className="collabProjects">
+        {board.projects.map((project) => (
+          <button
+            type="button"
+            key={project.id}
+            className="sharedProject"
+            aria-pressed={focus === project.id}
+            onClick={() => {
+              focusProject(focus === project.id ? '' : project.id)
+              edit(undefined)
+            }}
+          >
+            <span className="projectCode">{projectCode(project.code || '') || '未编号'}</span>
+            <span className="lanState">{stages[project.stage]}</span>
+            <b>{project.title}</b>
+            <small>
+              {project.episodes} 集 · {project.film || project.start}
+            </small>
+          </button>
+        ))}
+      </div>
+      <div className="lanLine memberJobs">
+        <h2>我的任务</h2>
+        <div className="spacer" />
+        {focus ? (
+          <button className="lite" onClick={() => focusProject('')}>
+            显示全部任务
+          </button>
+        ) : (
+          <small>点击项目筛选任务</small>
+        )}
+      </div>
+      {!board.rows.some((t) => !focus || t.pid === focus) && <p>暂时没有分给你的制作任务。</p>}
+      {board.rows
+        .filter((t) => !focus || t.pid === focus)
+        .map((t) => (
+          <div className="lanTask" key={t.id}>
+            <div className="lanLine">
+              <b>
+                {t.title} · {t.step || '制作任务'}
+              </b>
+              <small>
+                {t.name} · {t.helper ? '协作' : '负责'} · {t.day}
+                {t.end && ' 至 ' + t.end}
+              </small>
+              <div className="spacer" />
+              {t.report === false ? (
+                <small>只读</small>
+              ) : (
+                <button className="lite" onClick={() => edit({ job: t, rev: board.rev })}>
+                  {t.done ? '已完成' : '回报进度'}
+                </button>
+              )}
+            </div>
+            {t.report !== false && draft?.job.id === t.id ? (
+              <>
+                <textarea
+                  rows={3}
+                  maxLength={2000}
+                  value={draft.job.notes}
+                  onChange={(e) => edit({ ...draft, job: { ...draft.job, notes: e.target.value } })}
+                />
+                <div className="lanLine">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={draft.job.done}
+                      onChange={(e) => edit({ ...draft, job: { ...draft.job, done: e.target.checked } })}
+                    />{' '}
+                    已完成
+                  </label>
+                  <div className="spacer" />
+                  <button onClick={() => edit(undefined)}>取消</button>
+                  <button
+                    className="btn primary"
+                    disabled={busy || draft.rev !== board.rev}
+                    onClick={() => report(t.id)}
+                  >
+                    同步进度
+                  </button>
+                </div>
+                {draft.rev !== board.rev && (
+                  <p className="lanErr">工作室已更新，请保留备注，取消后重新编辑。</p>
+                )}
+              </>
+            ) : (
+              <p>{t.notes}</p>
+            )}
+          </div>
+        ))}
     </>
   )
 }
@@ -1046,10 +1039,10 @@ type InviteRow = {
   name: string
   expires: number
 }
-export function PermissionPage(props: PageProps) {
+export function PermissionPage(props: PageProps & { byMember?: boolean }) {
   const projects = props.db.projects.filter((p) => !p.deletedAt && p.stage !== 'discard')
   const [choice, select] = useState('')
-  const [batch, switchBatch] = useState(false)
+  const [batch, switchBatch] = useState(!!props.byMember)
   const pid = projects.find((p) => p.id === choice)?.id || projects[0]?.id
   return (
     <div className="rightsPage">
@@ -1324,7 +1317,7 @@ export function ProjectInvite({
             {lan.error ||
               (!addr
                 ? '连接局域网后可以生成链接。'
-                : '同一条链接 24 小时内可供多人加入。停用链接不影响已加入成员。文件权限需另行设置。')}
+                : '链接 24 小时内可供多人使用。移除成员后，旧链接对该成员失效。停用链接不影响已加入成员。')}
           </p>
           {link && (
             <input
@@ -1404,28 +1397,22 @@ export function ProjectInvite({
     </section>
   )
 }
-export function MemberHome({
-  workspaceNav,
+export function MemberPanel({
+  shared,
   lan,
   toast,
-  exit,
   current,
   select,
-  switcher,
-  myStatus,
   memberView,
   setMemberView,
 }: {
-  workspaceNav: ReactNode
+  shared: SharedWorkspace
   current: string
   select: (id: string) => void
-  switcher: ReactNode
-  myStatus: ReactNode
-  memberView: 'projects' | 'invite' | 'files'
-  setMemberView: (value: 'projects' | 'invite' | 'files') => void
+  memberView: 'mine' | 'invite' | 'files'
+  setMemberView: (view: 'mine' | 'invite' | 'files') => void
   lan: ReturnType<typeof useLan>
   toast: (s: string) => void
-  exit: () => void
 }) {
   const s = lan.status
   const showFiles = memberView === 'files'
@@ -1486,7 +1473,7 @@ export function MemberHome({
       if (join) {
         const result = await command<{ id: string; title: string }>('join', { link: link.trim() })
         await lan.refresh()
-        setMemberView('projects')
+        setMemberView('mine')
         select(result.id)
         paste('')
         toast('已加入「' + result.title + '」')
@@ -1501,162 +1488,82 @@ export function MemberHome({
     }
   }
   return (
-    <div className="app collabApp">
-      <aside>
-        <div className="brand">
-          <div>
-            <Clapperboard />
-          </div>
-          场记统筹
-        </div>
-        {switcher}
-        <nav>
-          {workspaceNav}
-          <label>我加入的工作室</label>
-          {hosts.map((h) => (
-            <button
-              key={h.id}
-              title={h.name + ' · ' + fingerprint(h.id)}
-              className={'nav hostNav ' + (host?.id === h.id ? 'selectedHost' : '')}
-              onClick={() => {
-                select(h.id)
-                setMemberView('projects')
-              }}
-            >
-              <span
-                className={
-                  'lanDot ' + (s?.online && s.peers.some((p) => p.id === h.id && p.ip) ? 'on' : '')
-                }
-              />
-              <span>
-                {h.name}
-                <small>协作者</small>
-              </span>
+    <div className="memberWrap lan">
+      {showFiles ? (
+        <ShareBrowser db={empty()} {...{ lan, toast }} remoteOnly />
+      ) : (
+        <>
+          <div className="lanLine">
+            <h1>{host?.name || '加入工作室'}</h1>
+            {host && <span className="studioRole">协作者</span>}
+            <div className="spacer" />
+            {s?.online && <DiscoverButton lan={lan} toast={toast} disabled={busy} />}
+            <button className="btn primary" onClick={() => setMemberView('invite')}>
+              <Plus />
+              通过邀请加入
             </button>
-          ))}
-          <button
-            className="nav"
-            onClick={() => {
-              setMemberView('invite')
-            }}
-          >
-            <Plus />
-            加入项目
-          </button>
-        </nav>
-        <div className="bottom">
-          <button className="nav" onClick={exit}>
-            <Monitor />
-            返回本机工作室
-          </button>
-          {myStatus}
-        </div>
-      </aside>
-      <main>
-        <header>
-          <span className="crumb">
-            工作台 <ChevronRight />
-            <b>{showFiles ? '共享文件' : '协作项目'}</b>
-          </span>
-          <div className="spacer" />
-          <span className="myIdentity">
-            <UserRound />
-            {s?.name}{' '}
-            <span className={'lanState ' + (s?.online ? 'on' : '')}>
-              <i />
-              {s?.online ? '在线' : '离线'}
-            </span>
-          </span>
-        </header>
-        <div className="scroll">
-          <div className="content memberWrap lan">
-            {showFiles ? (
-              <ShareBrowser db={empty()} {...{ lan, toast }} remoteOnly />
+          </div>
+          {(memberView === 'invite' || s?.pending || !host) && (
+            <div className="card lanPad joinBox">
+              <div className="lanLine">
+                <b>加入项目</b>
+                <input
+                  aria-label="成员设备名称"
+                  value={name ?? s?.name ?? ''}
+                  onChange={(e) => rename(e.target.value)}
+                  maxLength={40}
+                />
+                <input
+                  className="joinInput"
+                  type="text"
+                  aria-label="邀请链接"
+                  placeholder="粘贴创建人分享的 changji:// 邀请链接"
+                  value={link}
+                  onChange={(e) => {
+                    paste(e.target.value)
+                    fail('')
+                  }}
+                />
+                <button
+                  className="btn primary"
+                  disabled={!s || busy || !link.trim()}
+                  onClick={() => connect(true)}
+                >
+                  {s?.online ? '确认加入' : '上线并加入'}
+                </button>
+              </div>
+              <p>
+                {s?.pending
+                  ? '你收到了一份项目邀请。确认加入后，创建人会看到你的设备名称和标识。'
+                  : '请与创建人连接同一局域网。只显示你已加入的项目及个人任务，统计按创建人分别计算。'}
+              </p>
+              {host && !s?.pending && (
+                <button className="lite" onClick={() => setMemberView('mine')}>
+                  收起
+                </button>
+              )}
+            </div>
+          )}
+          {(err || lan.error) && <p className="lanErr">{err || lan.error}</p>}
+          <div className="card lanPad lanDetail">
+            {active ? (
+              <PersonalTasks shared={shared} toast={toast} />
             ) : (
-              <>
-                <div className="lanLine">
-                  <h1>{host?.name || '协作项目'}</h1>
-                  {host && <span className="studioRole">协作者</span>}
-                  <div className="spacer" />
-                  {s?.online && <DiscoverButton lan={lan} toast={toast} disabled={busy} />}
-                  <button className="btn primary" onClick={() => setMemberView('invite')}>
-                    <Plus />
-                    通过邀请加入
+              <div className="lanEmpty">
+                <Network />
+                <h2>{!s?.online ? '上线后查看项目' : '等待创建人添加或发送邀请'}</h2>
+                {!s?.online ? (
+                  <button className="btn primary" onClick={() => connect(false)}>
+                    上线并查看
                   </button>
-                </div>
-                {(memberView === 'invite' || s?.pending || !host) && (
-                  <div className="card lanPad joinBox">
-                    <div className="lanLine">
-                      <b>加入项目</b>
-                      <input
-                        aria-label="成员设备名称"
-                        value={name ?? s?.name ?? ''}
-                        onChange={(e) => rename(e.target.value)}
-                        maxLength={40}
-                      />
-                      <input
-                        className="joinInput"
-                        type="text"
-                        aria-label="邀请链接"
-                        placeholder="粘贴创建人分享的 changji:// 邀请链接"
-                        value={link}
-                        onChange={(e) => {
-                          paste(e.target.value)
-                          fail('')
-                        }}
-                      />
-                      <button
-                        className="btn primary"
-                        disabled={!s || busy || !link.trim()}
-                        onClick={() => connect(true)}
-                      >
-                        {s?.online ? '确认加入' : '上线并加入'}
-                      </button>
-                    </div>
-                    <p>
-                      {s?.pending
-                        ? '你收到了一份项目邀请。确认加入后，创建人会看到你的设备名称和标识。'
-                        : '请与创建人连接同一局域网。只显示你已加入的项目及个人任务，统计按创建人分别计算。'}
-                    </p>
-                    {host && !s?.pending && (
-                      <button className="lite" onClick={() => setMemberView('projects')}>
-                        收起
-                      </button>
-                    )}
-                  </div>
+                ) : (
+                  <p>创建人可直接把你加入项目，或发送多人分享链接。已关联的设备上线后会自动查找项目。</p>
                 )}
-                {(err || lan.error) && <p className="lanErr">{err || lan.error}</p>}
-                <div className="card lanPad lanDetail">
-                  {active ? (
-                    <PeerPanel
-                      key={host.id}
-                      memberOnly
-                      peer={{ id: host.id, name: host.name, ip: host.ip }}
-                      db={empty()}
-                      toast={toast}
-                      refresh={lan.refresh}
-                    />
-                  ) : (
-                    <div className="lanEmpty">
-                      <Network />
-                      <h2>{!s?.online ? '上线后查看项目' : '等待创建人添加或发送邀请'}</h2>
-                      {!s?.online ? (
-                        <button className="btn primary" onClick={() => connect(false)}>
-                          上线并查看
-                        </button>
-                      ) : (
-                        <p>
-                          创建人可直接把你加入项目，或发送多人分享链接。已关联的设备上线后会自动查找项目。
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </>
+              </div>
             )}
           </div>
-        </div>
-      </main>
+        </>
+      )}
     </div>
   )
 }

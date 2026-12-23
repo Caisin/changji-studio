@@ -233,10 +233,9 @@ impl Lan {
             let access = self.access.lock().unwrap();
             let cfg = self.config.lock().unwrap();
             let grant = cfg.contacts.get(&peer).cloned();
-            let has = access.has(
-                &peer,
-                grant.as_ref().map(|g| g.member.as_str()).unwrap_or(""),
-            );
+            let mid = grant.as_ref().map_or("", |g| g.member.as_str());
+            let has =
+                access.has(&peer, mid) || (!mid.is_empty() && access.automatic(mid)?.is_some());
             let name = cfg.name.clone();
             drop(cfg);
             drop(access);

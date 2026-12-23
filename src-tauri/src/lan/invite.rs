@@ -21,11 +21,38 @@ struct Pass {
 // Preserve previously stored single-device passes. New links, redemptions
 // and direct roster assignments have independent lifetimes and keys.
 impl Pass {
+    fn roster(pid: &str, mid: &str) -> Self {
+        Self {
+            id: roster_key(pid, mid),
+            project: pid.into(),
+            member: mid.into(),
+            device: String::new(),
+            name: String::new(),
+            expires: 0,
+            revoked: false,
+        }
+    }
+    fn save_roster(&self, tx: &rusqlite::Connection) -> Result<()> {
+        tx.execute("INSERT INTO passes(id,project,member,device,name,expires,revoked) VALUES(?1,?2,?3,'','',0,0) ON CONFLICT(id) DO UPDATE SET revoked=0",
+            [&self.id,&self.project,&self.member])?;
+        Ok(())
+    }
     fn direct(&self) -> bool {
         self.id.starts_with("roster:")
     }
     fn link(&self) -> bool {
         self.id.starts_with("link:")
+    }
+    fn member_id<'a>(&'a self, cfg: &'a Settings) -> &'a str {
+        if self.direct() {
+            &self.member
+        } else if self.device.is_empty() {
+            ""
+        } else {
+            cfg.contacts
+                .get(&self.device)
+                .map_or("", |c| c.member.as_str())
+        }
     }
     fn grants(&self, peer: &str, member: &str) -> bool {
         !self.revoked
@@ -55,6 +82,9 @@ fn now() -> i64 {
 }
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))
+}
+fn joined_key(link: &str, peer: &str) -> String {
+    format!("joined:{}", digest(&json!([link, peer]).to_string()))
 }
 fn roster_key(pid: &str, mid: &str) -> String {
     format!("roster:{}", digest(&json!([pid, mid]).to_string()))
@@ -158,7 +188,14 @@ impl Access {
         }
         Ok(())
     }
-    fn redeem(&mut self, db: &Value, token: &str, peer: &str, name: &str) -> Result<Pass> {
+    fn redeem(
+        &mut self,
+        db: &Value,
+        token: &str,
+        peer: &str,
+        name: &str,
+        mid: &str,
+    ) -> Result<Pass> {
         let key = format!("link:{}", digest(token));
         let link = self
             .passes
@@ -168,7 +205,8 @@ impl Access {
         ensure!(link.expires > now(), "邀请已过期，请联系创建人");
         let pid = link.project.clone();
         project(db, &pid)?;
-        let join_key = format!("joined:{}", digest(&json!([key, peer]).to_string()));
+        self.check_invite(&key, peer, mid)?;
+        let join_key = joined_key(&key, peer);
         if let Some(old) = self.passes.get(&join_key) {
             ensure!(!old.revoked, "已被移除，请向创建人索取新链接");
             return Ok(old.clone());
@@ -188,16 +226,23 @@ impl Access {
     fn revoke(&mut self, key: &str, pid: &str) -> Result<()> {
         let p = self.passes.get_mut(key).context("邀请不存在")?;
         ensure!(p.project == pid, "邀请与项目不符");
-        block_on(p.update().revoked(true).exec(&mut self.db))?;
+        let tx = self.rules.transaction()?;
+        if !p.device.is_empty() {
+            permissions::block_links(&tx, Some(pid), &p.device, "")?;
+        }
+        tx.execute("UPDATE passes SET revoked=1 WHERE id=?1", [key])?;
+        tx.commit()?;
+        p.revoked = true;
         Ok(())
     }
     pub fn revoke_device(&mut self, id: &str) -> Result<()> {
-        for p in self
-            .passes
-            .values_mut()
-            .filter(|p| p.device == id && !p.revoked)
-        {
-            block_on(p.update().revoked(true).exec(&mut self.db))?;
+        ensure!(!id.is_empty(), "设备标识无效");
+        let tx = self.rules.transaction()?;
+        permissions::block_links(&tx, None, id, "")?;
+        tx.execute("UPDATE passes SET revoked=1 WHERE device=?1", [id])?;
+        tx.commit()?;
+        for p in self.passes.values_mut().filter(|p| p.device == id) {
+            p.revoked = true;
         }
         Ok(())
     }
@@ -221,6 +266,7 @@ impl Access {
         Ok(())
     }
 }
+#[derive(Clone, Copy)]
 enum BatchTarget<'a> {
     Member(&'a str),
     Project(&'a str),
@@ -245,14 +291,64 @@ impl Lan {
             };
             let mut access = self.access.lock().unwrap();
             let cfg = self.config.lock().unwrap();
+            access.sync_studio(
+                &db,
+                if let BatchTarget::Member(mid) = target {
+                    Some(mid)
+                } else {
+                    None
+                },
+            )?;
+            if let BatchTarget::Member(mid) = target {
+                if op == "batch_rights" && v["stopAutomatic"] == true {
+                    ensure!(
+                        v.get("previousDefault") == Some(&json!(access.automatic(mid)?)),
+                        "共享范围已变化，请刷新后重选"
+                    );
+                    access
+                        .rules
+                        .execute("DELETE FROM studio_defaults WHERE member=?1", [mid])?;
+                    return Ok(Value::Null);
+                }
+                if op == "member_rights" && v["withDefault"] == true {
+                    return Ok(
+                        json!({"projects":access.batch_rights(&db,&cfg,target,None)?,"automatic":access.automatic(mid)?}),
+                    );
+                }
+            }
             return access.batch_rights(&db, &cfg, target, (op != "member_rights").then_some(v));
         }
         let pid = text(v, "pid")?;
         let db = self.store.lock().unwrap().load()?.db;
         if op == "revoke" {
             let mut access = self.access.lock().unwrap();
-            access.revoke(text(v, "key")?, pid)?;
-            access.prune_rules(&self.config.lock().unwrap())?;
+            let cfg = self.config.lock().unwrap();
+            let key = text(v, "key")?;
+            let pass = access.passes.get(key).context("邀请不存在")?;
+            ensure!(
+                pass.project == pid && !pass.revoked,
+                "成员授权已变化，请刷新后重选"
+            );
+            let mid = pass.member_id(&cfg);
+            // Removing an individual device leaves independent grants in place.
+            // Once the last route is removed, deny previous invitations for the member too.
+            let remove_member = !mid.is_empty()
+                && member(&db, mid).is_some()
+                && (pass.direct()
+                    || !access.passes.values().any(|other| {
+                        !other.revoked
+                            && other.project == pid
+                            && other.id != key
+                            && other.member_id(&cfg) == mid
+                    }));
+            if remove_member {
+                let before = access.rights(pid, "", mid)?;
+                let remove = json!({"revoke":true,"members":[{"id":mid,"before":before}]});
+                access.batch_rights(&db, &cfg, BatchTarget::Project(pid), Some(&remove))?;
+            } else {
+                access.revoke(key, pid)?;
+                access.prune_rules(&cfg)?;
+            }
             return Ok(Value::Null);
         }
         if op == "set_rights" {
@@ -263,7 +359,8 @@ impl Lan {
             return Ok(Value::Null);
         }
         if op == "invites" {
-            let access = self.access.lock().unwrap();
+            let mut access = self.access.lock().unwrap();
+            access.sync_studio(&db, None)?;
             let cfg = self.config.lock().unwrap();
             let mut rows:Vec<_>=access.passes.values().filter(|p|p.project==pid&&!p.revoked&&
                 (p.direct()||!p.device.is_empty()||(p.link()&&p.expires>now()))).map(|p|{
@@ -312,11 +409,12 @@ impl Lan {
     pub fn redeem(&self, peer: &str, ip: Ipv4Addr, req: &Value) -> Result<Value> {
         let name = short(text(req, "sender")?)?;
         let db = self.store.lock().unwrap().load()?.db;
-        let invite = self
-            .access
-            .lock()
-            .unwrap()
-            .redeem(&db, text(req, "token")?, peer, &name)?;
+        let invite = {
+            let mut access = self.access.lock().unwrap();
+            let cfg = self.config.lock().unwrap();
+            let mid = cfg.contacts.get(peer).map_or("", |c| c.member.as_str());
+            access.redeem(&db, text(req, "token")?, peer, &name, mid)?
+        };
         self.remember(ip, peer, &name)?;
         let mut cfg = self.config.lock().unwrap();
         if !cfg.contacts.contains_key(peer) {
@@ -337,7 +435,7 @@ impl Lan {
         let mut store = self.store.lock().unwrap();
         let mut db = store.load()?.db;
         // Lock membership through the commit so revocation cannot race a progress report.
-        let access = self.access.lock().unwrap();
+        let mut access = self.access.lock().unwrap();
         let cfg = self.config.lock().unwrap();
         ensure!(cfg.online && self.epoch.load(SeqCst) == epoch, "设备已下线");
         let default_member = cfg
@@ -345,6 +443,7 @@ impl Lan {
             .get(peer)
             .map(|c| c.member.as_str())
             .unwrap_or("");
+        access.sync_studio(&db, Some(default_member))?;
         let mut grants: HashMap<&str, HashSet<&str>> = HashMap::new();
         for pass in access
             .passes
@@ -495,7 +594,7 @@ mod tests {
         access.add_member("p3", "m1")?;
         access.add_member("p1", "m2")?;
         let token = access.issue("p3")?;
-        access.redeem(&db, &token, "device", "成员设备")?;
+        access.redeem(&db, &token, "device", "成员设备", "")?;
         cfg.save(Contact {
             id: "device".into(),
             member: "m1".into(),
@@ -580,6 +679,8 @@ mod tests {
         let mut access = Access::open(dir.path())?;
         let mut cfg = block_on(Settings::open(dir.path()))?;
         let db = json!({"projects":[{"id":"p1","stage":"active"},{"id":"p2","stage":"pool"}],"members":[{"id":"m1"},{"id":"m2"},{"id":"m3"}]});
+        let unused = access.issue("p1")?;
+        let other_project = access.issue("p2")?;
         let token = access.issue("p1")?;
         for (device, mid) in [
             ("a", "m1"),
@@ -588,7 +689,7 @@ mod tests {
             ("d", "m3"),
             ("e", ""),
         ] {
-            access.redeem(&db, &token, device, device)?;
+            access.redeem(&db, &token, device, device, "")?;
             if !mid.is_empty() {
                 cfg.save(Contact {
                     id: device.into(),
@@ -626,18 +727,47 @@ mod tests {
                     .get::<_, i64>(0))?,
             0
         );
+        assert_eq!(
+            access
+                .rules
+                .query_row("SELECT count(*) FROM blocked_invites", [], |r| r
+                    .get::<_, i64>(0))?,
+            0
+        );
         access.rules.execute_batch("DROP TRIGGER reject_remove;")?;
         assert_eq!(apply(&mut access, &remove)?, json!({"m3":before["m3"]}));
         assert!(!access.has("c", "m2"));
         assert!(apply(&mut access, &remove).is_err());
         drop(access);
         let mut access = Access::open(dir.path())?;
+        assert!(access
+            .redeem(&db, &unused, "new-member-device", "成员新设备", "m1")
+            .is_err());
         for device in ["a", "b", "c"] {
             assert!(!access.has(device, ""));
-            assert!(access.redeem(&db, &token, device, device).is_err());
+            assert!(access.redeem(&db, &token, device, device, "").is_err());
         }
+        assert!(access.redeem(&db, &unused, "a", "已解绑", "").is_err());
+        access.redeem(&db, &other_project, "a", "成员", "m1")?;
+        access.redeem(&db, &unused, "other-device", "其他成员", "m3")?;
+        // A previously unknown device can be identified only when the host links it.
+        access.redeem(&db, &unused, "unknown", "待关联", "")?;
+        access.redeem(&db, &other_project, "unknown", "待关联", "")?;
+        access.reconcile_invites("unknown", "m1")?;
+        assert!(!access
+            .passes
+            .values()
+            .any(|p| p.project == "p1" && p.grants("unknown", "m1")));
+        assert!(access
+            .passes
+            .values()
+            .any(|p| p.project == "p2" && p.grants("unknown", "")));
+        assert!(access
+            .redeem(&db, &unused, "unknown", "已解绑", "")
+            .is_err());
+        assert!(access.has("other-device", "m3"));
         assert!(access.has("d", "m3") && access.has("e", ""));
-        access.redeem(&db, &token, "new", "新设备")?;
+        access.redeem(&db, &token, "new", "新设备", "")?;
         assert_eq!(
             access.batch_rights(&db, &cfg, BatchTarget::Member("m1"), None)?,
             json!({"p2":before["m1"]})
@@ -658,16 +788,17 @@ mod tests {
         assert!(parse(&url.replace("192.168.0.20", "203.0.113.1")).is_err());
         assert!(parse(&format!("{url}/extra")).is_err());
         assert!(parse(&url.replace("changji://", "http://")).is_err());
+        let unused = access.issue("p1")?;
         let expired = access.issue("p1")?;
         access
             .passes
             .get_mut(&format!("link:{}", digest(&expired)))
             .unwrap()
             .expires = now() - 1;
-        assert!(access.redeem(&db, &expired, "first", "一").is_err());
-        access.redeem(&db, &token, "first", "一")?;
-        access.redeem(&db, &token, "first", "一")?;
-        access.redeem(&db, &token, "second", "二")?;
+        assert!(access.redeem(&db, &expired, "first", "一", "").is_err());
+        access.redeem(&db, &token, "first", "一", "")?;
+        access.redeem(&db, &token, "first", "一", "")?;
+        access.redeem(&db, &token, "second", "二", "")?;
         assert_eq!(
             access
                 .passes
@@ -685,15 +816,16 @@ mod tests {
         assert!(access.has("first", "") && access.has("second", "") && access.has("third", "m1"));
         assert!(!access.has("third", "m2"));
         access.revoke_device("first")?;
+        assert!(access.redeem(&db, &unused, "first", "一", "").is_err());
         assert!(!access.has("first", ""));
-        assert!(access.redeem(&db, &token, "first", "一").is_err());
-        access.redeem(&db, &token, "fourth", "四")?;
+        assert!(access.redeem(&db, &token, "first", "一", "").is_err());
+        access.redeem(&db, &token, "fourth", "四", "")?;
         let key = format!("link:{}", digest(&token));
         assert!(access.revoke(&key, "p2").is_err());
         access.revoke(&key, "p1")?;
         drop(access);
         let mut access = Access::open(dir.path())?;
-        assert!(access.redeem(&db, &token, "new", "五").is_err());
+        assert!(access.redeem(&db, &token, "new", "五", "").is_err());
         assert!(access.has("second", "") && access.has("fourth", ""));
         assert_eq!(access.passes.values().filter(|p| p.direct()).count(), 1);
         Ok(())

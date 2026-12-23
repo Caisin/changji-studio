@@ -114,10 +114,14 @@ import './style.css'
 import { StudioMenu, MyStatus } from './StudioMenu'
 import { loadDirectory, scoped } from './studios'
 import { command } from './lanApi'
-import { type StudioPage, useSharedWorkspace, RightsSummary, type Rights } from './ProjectRights'
-import { LanPage, useLan, ProjectInvite, MemberHome, PermissionPage } from './Lan'
+import { memberPages } from './workspaceAccess'
+import { useSharedWorkspace, RightsSummary, type Rights } from './ProjectRights'
+import { LanPage, useLan, ProjectInvite, MemberPanel, PermissionPage } from './Lan'
 
 const pages = {
+  mine: '我的任务',
+  invite: '通过邀请加入',
+  files: '共享文件',
   lan: '局域网协作',
   rights: '成员权限',
   home: '制作总览',
@@ -136,6 +140,9 @@ const pages = {
 }
 type Page = keyof typeof pages
 const icons: Record<Page, LucideIcon> = {
+  mine: UserRoundPlus,
+  invite: UserRoundPlus,
+  files: FolderOpen,
   lan: Network,
   rights: ShieldCheck,
   home: LayoutDashboard,
@@ -199,19 +206,64 @@ function Avatar({ name, i }: { name: string; i: number }) {
     </span>
   )
 }
-const studioPages: StudioPage[] = ['home', 'pool', 'active', 'plan', 'a', 'e', 'film', 'done']
-type Remote = {
-  id: string
-  name: string
-  page: StudioPage
-  switcher: ReactNode
-  myStatus: ReactNode
-  back: () => void
-  files: () => void
-  exit: () => void
+type Workspace = { joined: boolean; hostId: string; initial: Page; sample?: boolean }
+function WorkspaceRoot() {
+  const lan = useLan()
+  const [workspace, open] = useState<Workspace>(() => ({
+    joined: native && localStorage.getItem('joined-mode') === 'on',
+    hostId: localStorage.getItem(scoped('host-id')) || '',
+    initial: localStorage.getItem('joined-mode') === 'on' && native ? 'mine' : 'home',
+  }))
+  const lastLocal = useRef<Page>('home')
+  const host = lan.status?.hosts?.find((h) => h.id === workspace.hostId) ?? lan.status?.hosts?.[0]
+  function navigate(next: Workspace) {
+    localStorage.setItem('joined-mode', next.joined ? 'on' : 'off')
+    if (next.hostId) localStorage.setItem(scoped('host-id'), next.hostId)
+    open(next)
+  }
+  const remote = workspace.joined
+    ? { id: host?.id || '', name: host?.name || '加入工作室', online: !!lan.status?.online }
+    : undefined
+  return (
+    <App
+      key={JSON.stringify([remote?.id, workspace.initial, remote?.online])}
+      lan={lan}
+      remote={remote}
+      initial={workspace.initial}
+      sample={workspace.sample}
+      join={(hostId, page, from) => {
+        if (!workspace.joined) lastLocal.current = from
+        navigate({ joined: true, hostId: hostId || workspace.hostId, initial: page })
+      }}
+      leave={(sample) =>
+        navigate({
+          joined: false,
+          hostId: workspace.hostId,
+          initial: sample === undefined ? lastLocal.current : 'home',
+          sample,
+        })
+      }
+    />
+  )
 }
-function App({ remote }: { remote?: Remote }) {
-  const [page, setPage] = useState<Page>(remote?.page ?? 'home'),
+function App({
+  remote,
+  lan,
+  initial,
+  sample,
+  join,
+  leave,
+}: {
+  remote?: { id: string; name: string; online: boolean }
+  lan: ReturnType<typeof useLan>
+  initial: Page
+  sample?: boolean
+  join: (hostId: string, page: Page, from: Page) => void
+  leave: (sample?: boolean) => void
+}) {
+  const memberMode = !!remote
+  const [page, setPage] = useState<Page>(initial),
+    [shareByMember, showShare] = useState(false),
     [localDb, setDb] = useState<DB>(empty),
     [example, setExample] = useState(false),
     [root, setRoot] = useState(''),
@@ -238,12 +290,25 @@ function App({ remote }: { remote?: Remote }) {
   const [watch, setWatch] = useState(() => localStorage.getItem(scoped('watch')) === 'on')
   const scroll = useRef<HTMLDivElement>(null)
   const now = clock
-  const [sharedPage, openShared] = useState<StudioPage>()
-  const shared = useSharedWorkspace(remote?.id || '', !!editor || busy)
+  useEffect(() => {
+    if (!lan.status?.pending) return
+    if (remote) go('invite')
+    else join('', 'invite', page)
+  }, [lan.status?.pending])
+  const shared = useSharedWorkspace(remote?.online ? remote.id : '', !!editor || busy)
   const db = shared.data?.db ?? localDb
   const dispatchDb = shared.data?.roster ? { ...db, ...shared.data.roster } : db
   const can = (pid: string, k: keyof Rights) => !remote || !!shared.data?.rights[pid]?.[k]
-  const scopeKey = JSON.stringify(shared.data?.rights)
+  const allowed = remote ? memberPages(db, shared.data?.rights ?? {}, shared.files) : undefined
+  const visible = (key: Page) =>
+    allowed
+      ? allowed.has(key)
+      : !['mine', 'invite', 'files'].includes(key) && (key !== 'rights' || (native && !example))
+  const personal = page === 'mine' || page === 'files' || page === 'invite'
+  useEffect(() => {
+    if (remote && (shared.data || shared.error) && !visible(page)) go('home')
+  }, [page, shared.data, shared.files, shared.error])
+  const scopeKey = JSON.stringify([shared.data?.rights, shared.data?.memberId, shared.data?.mine])
   const [editorScope, setEditorScope] = useState(scopeKey)
   useEffect(() => {
     if (remote) {
@@ -259,6 +324,7 @@ function App({ remote }: { remote?: Remote }) {
     timer.current = window.setTimeout(() => notify(''), 4400)
   }
   function go(p: Page, g = '', f: Filter = 'all', d = today()) {
+    if (remote && !visible(p)) return
     setPage(p)
     filterMember('')
     setGroup(g)
@@ -472,28 +538,6 @@ function App({ remote }: { remote?: Remote }) {
       toast(result.warning || summary)
     })
   }
-  const lan = useLan(!remote)
-  const [hostId, setHost] = useState(() => localStorage.getItem(scoped('host-id')) || '')
-  const [memberView, setMemberView] = useState<'projects' | 'invite' | 'files'>('projects')
-  function selectHost(id: string) {
-    localStorage.setItem(scoped('host-id'), id)
-    setHost(id)
-  }
-  const [memberMode, enterMember] = useState(
-    () => !remote && native && localStorage.getItem('joined-mode') === 'on',
-  )
-  function switchMode(joined: boolean) {
-    openShared(undefined)
-    enterMember(joined)
-    localStorage.setItem('joined-mode', joined ? 'on' : 'off')
-    setMenu('')
-  }
-  useEffect(() => {
-    if (lan.status?.pending) {
-      setMemberView('invite')
-      switchMode(true)
-    }
-  }, [lan.status?.pending])
   const lanPage = useRef(false)
   lanPage.current = page === 'lan' || memberMode
   const synced = useRef(0)
@@ -521,18 +565,20 @@ function App({ remote }: { remote?: Remote }) {
   const importRef = useRef(importBatch)
   importRef.current = importBatch
   useEffect(() => {
-    if (!remote) start()
+    if (!remote)
+      start(sample).then(() => {
+        if (initial !== 'home' && initial !== 'invite' && initial !== 'mine') go(initial)
+      })
     const interval = window.setInterval(() => setClock(today()), 30000)
-    const off =
-      native && !remote
-        ? getCurrentWebview().onDragDropEvent(({ payload: e }) => {
-            if (e.type === 'drop') {
-              setDrag(false)
-              if (lanPage.current) window.dispatchEvent(new CustomEvent('lan-drop', { detail: e.paths }))
-              else importRef.current(e.paths)
-            } else setDrag(e.type !== 'leave')
-          })
-        : null
+    const off = native
+      ? getCurrentWebview().onDragDropEvent(({ payload: e }) => {
+          if (e.type === 'drop') {
+            setDrag(false)
+            if (lanPage.current) window.dispatchEvent(new CustomEvent('lan-drop', { detail: e.paths }))
+            else importRef.current(e.paths)
+          } else setDrag(e.type !== 'leave')
+        })
+      : null
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         edit(null)
@@ -653,13 +699,17 @@ function App({ remote }: { remote?: Remote }) {
       if (await io('csv', csv(db))) toast('已导出 CSV')
     })
   function nav(key: Page) {
-    if (remote && !studioPages.includes(key as StudioPage)) return null
+    if (!visible(key)) return null
     const I = icons[key]
     return (
       <button
         key={key}
         className={'nav ' + (!query && page === key ? 'current' : '')}
-        onClick={() => go(key)}
+        title={pages[key]}
+        onClick={() => {
+          if (key === 'rights') showShare(false)
+          go(key)
+        }}
       >
         <I />
         {!fold && (
@@ -876,6 +926,7 @@ function App({ remote }: { remote?: Remote }) {
             <button
               key={key + i}
               className={'kpi k' + i}
+              disabled={!visible(key)}
               onClick={() => go(key, '', i === 2 ? 'urgent' : f)}
             >
               <span>{title}</span>
@@ -893,14 +944,23 @@ function App({ remote }: { remote?: Remote }) {
               {seg()}
             </div>
             {table(filtered.slice(0, 5), true)}
-            <button className="more" onClick={() => go('active', '', filter)}>
+            <button
+              disabled={!visible('active')}
+              className="more"
+              onClick={() => go('active', '', filter)}
+            >
               查看全部制作项目 <ArrowRight />
             </button>
           </section>
           <section className="card mini">
             <div className="bar">
               <h2>制作日历</h2>
-              <button title="打开制作排期" className="icon" onClick={() => go('plan', '', 'all', day)}>
+              <button
+                disabled={!visible('plan')}
+                title="打开制作排期"
+                className="icon"
+                onClick={() => go('plan', '', 'all', day)}
+              >
                 <ArrowUpRight />
               </button>
             </div>
@@ -956,7 +1016,7 @@ function App({ remote }: { remote?: Remote }) {
         <section className="card load">
           <div className="bar">
             <h2>导演工作量</h2>
-            <button className="link" onClick={() => go('plan')}>
+            <button disabled={!visible('plan')} className="link" onClick={() => go('plan')}>
               查看排期 <ArrowRight />
             </button>
           </div>
@@ -965,7 +1025,7 @@ function App({ remote }: { remote?: Remote }) {
             {dirs.map((g) => {
               const { count, episodes } = workload.get(g.id) ?? { count: 0, episodes: 0 }
               return (
-                <button key={g.id} onClick={() => go('active', g.id)}>
+                <button key={g.id} disabled={!visible('active')} onClick={() => go('active', g.id)}>
                   {person(g.id)}
                   <b>{count} 部</b>
                   <div>
@@ -2575,119 +2635,34 @@ function App({ remote }: { remote?: Remote }) {
         return
       }
     }
-    switchMode(false)
-    setMemberView('projects')
-    if (sample !== undefined) await start(sample)
+    if (remote) leave(sample)
+    else if (sample !== undefined) await start(sample)
   }
   const switcher = (
     <StudioMenu
       status={lan.status}
       toast={toast}
       example={example}
-      fold={!memberMode && fold}
+      fold={fold}
       joined={memberMode}
-      host={hostId}
+      host={remote?.id ?? ''}
       disabled={busy}
+      onFind={() => (remote ? go('mine') : join('', 'mine', page))}
+      onShare={() => {
+        showShare(true)
+        go('rights')
+      }}
       onJoin={(id) => {
-        if (id) selectHost(id)
-        setMemberView(id ? 'projects' : 'invite')
-        switchMode(true)
-        if (id && lan.status?.online) openShared('home')
+        const next = id && lan.status?.online ? 'home' : id ? 'mine' : 'invite'
+        if (remote && (!id || id === remote.id)) go(next)
+        else join(id, next, page)
       }}
       onLocal={(sample) => leaveJoined(sample)}
     />
   )
   const myStatus = native ? (
-    <MyStatus status={lan.status} refresh={lan.refresh} toast={toast} fold={!memberMode && fold} />
+    <MyStatus status={lan.status} refresh={lan.refresh} toast={toast} fold={fold} />
   ) : null
-  const host = lan.status?.hosts?.find((h) => h.id === hostId) ?? lan.status?.hosts?.[0]
-  function sharedNav(k: StudioPage) {
-    const Icon = icons[k]
-    return (
-      <button className="nav" disabled={!lan.status?.online} onClick={() => openShared(k)}>
-        <Icon />
-        {pages[k]}
-      </button>
-    )
-  }
-  if (memberMode && sharedPage && host && lan.status?.online) {
-    const back = () => {
-      openShared(undefined)
-      setMemberView('projects')
-    }
-    return (
-      <App
-        key={host.id}
-        remote={{
-          id: host.id,
-          name: host.name,
-          page: sharedPage,
-          switcher,
-          myStatus,
-          back,
-          files: () => {
-            openShared(undefined)
-            setMemberView('files')
-          },
-          exit: () => leaveJoined(),
-        }}
-      />
-    )
-  }
-  if (memberMode)
-    return (
-      <>
-        <MemberHome
-          key={hostId}
-          workspaceNav={
-            <>
-              <label>工作台</label>
-              {host && sharedNav('home')}
-              <button
-                className={'nav ' + (memberView !== 'files' ? 'current' : '')}
-                onClick={() => setMemberView('projects')}
-              >
-                <UserRoundPlus />
-                协作项目
-              </button>
-              {host && (
-                <>
-                  {sharedNav('pool')}
-                  {sharedNav('active')}
-                  {sharedNav('plan')}
-                  <label>协作分组</label>
-                  {sharedNav('a')}
-                  {sharedNav('e')}
-                </>
-              )}
-              <button
-                className={'nav ' + (memberView === 'files' ? 'current' : '')}
-                onClick={() => setMemberView('files')}
-              >
-                <FolderOpen />
-                共享文件
-              </button>
-              {host && (
-                <>
-                  <label>交付管理</label>
-                  {sharedNav('film')}
-                  {sharedNav('done')}
-                </>
-              )}
-            </>
-          }
-          {...{ lan, toast, switcher, myStatus, memberView, setMemberView }}
-          current={hostId}
-          select={selectHost}
-          exit={() => leaveJoined()}
-        />
-        {note && (
-          <div role="status" className="toast" onClick={() => notify('')}>
-            {note}
-          </div>
-        )}
-      </>
-    )
   if (error)
     return (
       <div className="empty failed-load">
@@ -2696,21 +2671,6 @@ function App({ remote }: { remote?: Remote }) {
         <Recovery done={recovered} failed />
         <button className="btn" onClick={() => start()}>
           重试
-        </button>
-      </div>
-    )
-  if (remote && (!shared.data || shared.error))
-    return (
-      <div className="empty failed-load">
-        <h2>{remote.name}</h2>
-        <p>{shared.error || '正在读取已授权的项目…'}</p>
-        {shared.error && (
-          <button className="btn primary" onClick={() => shared.refresh(true)}>
-            重新连接
-          </button>
-        )}
-        <button className="btn" onClick={remote.back}>
-          返回协作项目
         </button>
       </div>
     )
@@ -2729,46 +2689,20 @@ function App({ remote }: { remote?: Remote }) {
           </div>
           {!fold && <>场记统筹</>}
         </div>
-        {remote?.switcher ?? switcher}
+        {switcher}
         <nav>
           <label>工作台</label>
           {nav('home')}
-          {remote ? (
-            <button className="nav" onClick={remote.back}>
-              <UserRoundPlus />
-              协作项目
-            </button>
-          ) : (
-            native && (
-              <button
-                className="nav"
-                title="协作项目"
-                onClick={() => {
-                  setMemberView('projects')
-                  switchMode(true)
-                }}
-              >
-                <UserRoundPlus />
-                {!fold && '协作项目'}
-              </button>
-            )
-          )}
           {nav('pool')}
           {nav('active')}
           {nav('plan')}
-          <label>协作分组</label>
+          {(['a', 'e', 'files', 'lan', 'rights'] as Page[]).some(visible) && <label>协作分组</label>}
           {nav('a')}
           {nav('e')}
-          {remote ? (
-            <button className="nav" onClick={remote.files}>
-              <FolderOpen />
-              共享文件
-            </button>
-          ) : (
-            nav('lan')
-          )}
-          {!remote && native && !example && nav('rights')}
-          <label>交付管理</label>
+          {nav('files')}
+          {nav('lan')}
+          {nav('rights')}
+          {(['film', 'done', 'discard', 'recycled'] as Page[]).some(visible) && <label>交付管理</label>}
           {nav('film')}
           {nav('done')}
           {nav('discard')}
@@ -2779,22 +2713,20 @@ function App({ remote }: { remote?: Remote }) {
           {nav('data')}
           {nav('settings')}
           {remote && (
-            <button className="nav" onClick={remote.exit}>
+            <button className="nav" onClick={() => leaveJoined()}>
               <Monitor />
-              返回本机工作室
+              {!fold && '返回本机工作室'}
             </button>
           )}
-          {remote?.myStatus ?? myStatus}
+          {myStatus}
         </div>
       </aside>
       <main>
         <header>
-          {!remote && (
-            <button title="切换侧栏" className="icon" onClick={() => setFold(!fold)}>
-              <PanelLeft />
-            </button>
-          )}
-          {!remote && <span className="divider" />}
+          <button title="切换侧栏" className="icon" onClick={() => setFold(!fold)}>
+            <PanelLeft />
+          </button>
+          <span className="divider" />
           <span className="crumb">
             工作台 <ChevronRight /> <b>{query ? '搜索' : pages[page]}</b>
           </span>
@@ -2817,7 +2749,12 @@ function App({ remote }: { remote?: Remote }) {
           </div>
           {remote ? (
             <>
-              <button className="icon" title="刷新协作工作室" onClick={() => shared.refresh(true)}>
+              <button
+                disabled={!remote.id || !remote.online}
+                className="icon"
+                title="刷新协作工作室"
+                onClick={() => shared.refresh(true)}
+              >
                 <RefreshCw />
               </button>
               {Object.values(shared.data?.rights ?? {}).some((r) => r.export) && (
@@ -2875,11 +2812,11 @@ function App({ remote }: { remote?: Remote }) {
         </header>
         <div className="scroll" ref={scroll}>
           <div className="content">
-            {remote && (
+            {remote && !personal && shared.data && (
               <div className="scopeNote">
                 <ShieldCheck />
                 <b>{remote.name}</b>协作者 · 仅统计已授权的 {all.length} 个项目
-                <button className="lite" onClick={remote.back}>
+                <button className="lite" onClick={() => go('mine')}>
                   我的任务 <ArrowRight />
                 </button>
               </div>
@@ -2905,10 +2842,45 @@ function App({ remote }: { remote?: Remote }) {
                 有 {missing.length} 份关联文件丢失，请检查管理目录后刷新。
               </div>
             )}
-            {query ? (
+            {remote && personal && !query && visible(page) ? (
+              <div className="collabApp">
+                <MemberPanel
+                  shared={shared}
+                  lan={lan}
+                  toast={toast}
+                  memberView={page}
+                  setMemberView={go}
+                  current={remote.id}
+                  select={(id) => join(id, 'mine', page)}
+                />
+              </div>
+            ) : remote && (!shared.data || shared.error || !visible(page)) ? (
+              <section className="card empty">
+                <h2>{remote.name}</h2>
+                <p>
+                  {!remote.online
+                    ? '上线后可以访问工作室'
+                    : shared.error || (!remote.id ? '请先通过邀请加入工作室' : '正在读取已授权的项目…')}
+                </p>
+                {shared.error && remote.id && (
+                  <button className="btn" onClick={() => shared.refresh(true)}>
+                    重新连接
+                  </button>
+                )}
+                <button className="btn" onClick={() => go('mine')}>
+                  我的任务
+                </button>
+              </section>
+            ) : query ? (
               listPage()
             ) : page === 'rights' && !remote && !example ? (
-              <PermissionPage db={db} lan={lan} toast={toast} />
+              <PermissionPage
+                key={String(shareByMember)}
+                byMember={shareByMember}
+                db={db}
+                lan={lan}
+                toast={toast}
+              />
             ) : page === 'lan' ? (
               example ? (
                 <section className="card lanPad">
@@ -2948,7 +2920,7 @@ function App({ remote }: { remote?: Remote }) {
 }
 const root = createRoot(document.getElementById('root')!)
 loadDirectory()
-  .then(() => root.render(<App />))
+  .then(() => root.render(<WorkspaceRoot />))
   .catch((e) =>
     root.render(
       <div className="empty">

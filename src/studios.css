@@ -7,23 +7,20 @@
   flex-shrink: 0;
 }
 .studioSwitch .spaceText,
-.myStatus > span:nth-child(2),
-.hostNav > span:nth-child(2) {
+.myStatus > span:nth-child(2) {
   display: grid;
   min-width: 0;
   text-align: left;
   gap: 3px;
 }
 .studioSwitch b,
-.myStatus b,
-.collabApp .hostNav > span:nth-child(2) {
+.myStatus b {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .studioSwitch .spaceText small,
-.myStatus small,
-.hostNav small {
+.myStatus small {
   font-size: 11px;
 }
 .studioSwitch .studioPopover {
@@ -116,37 +113,6 @@
 }
 .fold .myStatus {
   justify-content: center;
-}
-.collabApp .hostNav {
-  height: auto;
-  min-height: 50px;
-  justify-content: flex-start;
-}
-.collabApp .hostNav small {
-  background: transparent;
-  color: var(--dim);
-  margin: 0;
-  padding: 0;
-  font-weight: 400;
-  display: block;
-}
-.collabApp .selectedHost {
-  background: #f7f7fb;
-  color: var(--purple);
-}
-.collabApp .memberWrap {
-  padding: 25px 32px;
-  max-width: 1360px;
-  margin: auto;
-}
-.myIdentity {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-.myIdentity > svg {
-  width: 16px;
 }
 .studioRole {
   font-size: 12px;
@@ -248,4 +214,39 @@
   aside .brand {
     height: 53px;
   }
+}
+.statusDialog {
+  width: min(420px, 90vw);
+  border: 0;
+  border-radius: 16px;
+  padding: 24px;
+  color: var(--ink);
+  box-shadow: 0 18px 55px #24203d26;
+}
+.statusDialog::backdrop {
+  background: #181b324a;
+  backdrop-filter: blur(3px);
+}
+.statusDialog h2 {
+  font-size: 17px;
+  margin: 0;
+}
+.statusDialog p {
+  color: var(--dim);
+  margin: 14px 0 22px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.statusDialog > div {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+}
+.statusDialog .offlineConfirm {
+  color: white;
+  background: #bf3842;
+  border-color: transparent;
+}
+.statusDialog .offlineConfirm:hover {
+  background: #a22d36;
 }

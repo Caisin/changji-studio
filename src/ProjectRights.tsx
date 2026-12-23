@@ -133,11 +133,11 @@ export function RightsEditor({
 type Snapshot = {
   rev: string
   mine: string[]
+  memberId?: string
   db: DB
   rights: Record<string, Rights>
   roster?: Pick<DB, 'groups' | 'members'>
 }
-export type StudioPage = 'home' | 'pool' | 'active' | 'plan' | 'a' | 'e' | 'film' | 'done'
 
 function delta(prev: DB, next: DB) {
   const changed = new Set<string>()
@@ -161,6 +161,7 @@ function delta(prev: DB, next: DB) {
 }
 export function useSharedWorkspace(id: string, editing: boolean) {
   const [data, setData] = useState<Snapshot>()
+  const [files, setFiles] = useState(false)
   const [error, fail] = useState('')
   const [conflict, warn] = useState(false)
   const latest = useRef<Snapshot | undefined>(undefined)
@@ -168,9 +169,14 @@ export function useSharedWorkspace(id: string, editing: boolean) {
   editingRef.current = editing
   const serial = useRef(0)
   async function refresh(force = false) {
+    if (!id) return
     const ticket = ++serial.current
+    let hasFiles = false
     try {
-      const host = await command<{ tasks: boolean }>('resume', { id })
+      const host = await command<{ tasks: boolean; access: number }>('resume', { id })
+      if (ticket !== serial.current) return
+      hasFiles = host.access > 0
+      setFiles(hasFiles)
       if (!host.tasks) throw Error('暂无项目授权，请联系该工作室的管理员')
       const view = await command<Snapshot>('shared_view', { id })
       if (ticket !== serial.current) return
@@ -180,6 +186,8 @@ export function useSharedWorkspace(id: string, editing: boolean) {
         editingRef.current &&
         latest.current &&
         latest.current.rev !== view.rev &&
+        latest.current.memberId === view.memberId &&
+        JSON.stringify(latest.current.mine) === JSON.stringify(view.mine) &&
         JSON.stringify(latest.current.rights) === JSON.stringify(view.rights)
       ) {
         warn(true)
@@ -193,6 +201,7 @@ export function useSharedWorkspace(id: string, editing: boolean) {
       fail('')
     } catch (e) {
       if (ticket === serial.current) {
+        setFiles(hasFiles)
         latest.current = undefined
         setData(undefined)
         fail(String(e))
@@ -227,7 +236,7 @@ export function useSharedWorkspace(id: string, editing: boolean) {
     const view = await command<Snapshot>('shared_export', { id })
     return view.db
   }
-  return { data, conflict, error, refresh, save, exportDb }
+  return { data, files, conflict, error, refresh, save, exportDb }
 }
 
 type MemberScope = Record<string, Rights>
@@ -240,10 +249,12 @@ export function BatchPermissions({ db, projects, status, toast }: BatchProps) {
     (groupName(db, m.group) + m.name).toLowerCase().includes(query.trim().toLowerCase()),
   )
   if (!member) return <div className="card empty">请先在工作室设置中添加资产组或剪辑组成员。</div>
-  if (!projects.length) return <div className="card empty">请先创建项目，再分配成员权限。</div>
+
   return (
     <>
-      <p className="intro">选择一位成员，勾选项目后批量设置或移除授权。离线成员也可以提前分配。</p>
+      <p className="intro">
+        分享当前工作室给指定成员。默认只分享勾选的项目。离线成员也可授权，关联设备后即可访问。
+      </p>
       <div className="batchRights">
         <section className="card">
           <div className="batchHeader">
@@ -304,6 +315,8 @@ function BatchProjects({
   toast: BatchProps['toast']
 }) {
   const [current, setCurrent] = useState<MemberScope>()
+  const [automatic, setAutomatic] = useState<Rights | null>(null)
+  const [every, setEvery] = useState(false)
   const [query, search] = useState('')
   const [filter, setFilter] = useState('all')
   const [picked, select] = useState<Set<string>>(new Set())
@@ -312,28 +325,36 @@ function BatchProjects({
   const all = useRef<HTMLInputElement>(null)
   const [refresh, reload] = useState(0)
   const keyword = query.trim().toLowerCase()
-  const selected = projects.filter((p) => picked.has(p.id))
+  const selected = every ? projects : projects.filter((p) => picked.has(p.id))
   const visible = projects.filter(
     (p) =>
       (filter === 'all' ||
         (filter === 'assigned'
           ? !!current?.[p.id]
           : filter === 'picked'
-            ? picked.has(p.id)
+            ? every || picked.has(p.id)
             : !current?.[p.id])) &&
       [p.title, p.code, projectCode(p.code), stages[p.stage]].some((t) =>
         t.toLowerCase().includes(keyword),
       ),
   )
-  const checked = visible.filter((p) => picked.has(p.id)).length
+  const checked = every ? visible.length : visible.filter((p) => picked.has(p.id)).length
   useEffect(() => {
     let live = true
     setCurrent(undefined)
     fail('')
     select(new Set())
-    command<MemberScope>('member_rights', { member: mid })
+    setEvery(false)
+    setAutomatic(null)
+    command<{ projects: MemberScope; automatic: Rights | null }>('member_rights', {
+      member: mid,
+      withDefault: true,
+    })
       .then((rows) => {
-        if (live) setCurrent(rows)
+        if (live) {
+          setCurrent(rows.projects)
+          setAutomatic(rows.automatic)
+        }
       })
       .catch((e) => {
         if (live) fail(String(e))
@@ -350,16 +371,33 @@ function BatchProjects({
     items.forEach((p) => (on ? next.add(p.id) : next.delete(p.id)))
     select(next)
   }
+  async function stopAutomatic() {
+    if (busy || !automatic) return
+    working(true)
+    try {
+      await command('batch_rights', { member: mid, stopAutomatic: true, previousDefault: automatic })
+      setAutomatic(null)
+      setEvery(false)
+      toast('已停止自动分享新增项目，已有授权保持不变')
+    } catch (e) {
+      fail(String(e))
+    } finally {
+      working(false)
+    }
+  }
   const save: BatchSave = async (items, change) => {
-    if (busy || !current || !items.length) return
+    if (busy || !current || (!items.length && !every)) return
     working(true)
     try {
       const rows = await command<MemberScope>('batch_rights', {
         member: mid,
         projects: items,
+        ...(every ? { allProjects: true, previousDefault: automatic } : {}),
         ...change,
       })
       setCurrent(rows)
+      if (every) setAutomatic('rights' in change ? change.rights : null)
+      setEvery(false)
       select(new Set())
       if (filter !== 'all') setFilter('all')
       toast(
@@ -390,6 +428,53 @@ function BatchProjects({
         >
           <RefreshCw />
         </button>
+      </div>
+      <div className="studioScope">
+        <div role="radiogroup" aria-label="工作室共享范围">
+          <b>本次操作</b>
+          <label>
+            <input
+              type="radio"
+              name="shareScope"
+              checked={!every}
+              disabled={busy}
+              onChange={() => setEvery(false)}
+            />
+            仅勾选项目
+          </label>
+          <label>
+            <input
+              type="radio"
+              name="shareScope"
+              checked={every}
+              disabled={busy || !current}
+              onChange={() => {
+                setEvery(true)
+                setFilter('all')
+                search('')
+                select(new Set())
+              }}
+            />
+            全部项目（含后续新增）
+          </label>
+        </div>
+        {automatic && (
+          <div className="autoShare">
+            新增项目自动授权 · {rightsLabel(automatic)}
+            <button
+              type="button"
+              className="link"
+              disabled={busy}
+              title="保留现有授权，停止自动分享以后新增的项目"
+              onClick={stopAutomatic}
+            >
+              停止自动分享
+            </button>
+          </div>
+        )}
+        {every && (
+          <small>设置权限会覆盖全部项目，包括曾单独移除的项目。批量移除会同时停止自动分享。</small>
+        )}
       </div>
       <div className="batchTools">
         <label className="batchSearch">
@@ -423,7 +508,7 @@ function BatchProjects({
             ref={all}
             aria-label="全选筛选结果"
             type="checkbox"
-            disabled={!current || !visible.length}
+            disabled={every || !current || !visible.length}
             checked={!!visible.length && checked === visible.length}
             onChange={(e) => toggle(visible, e.target.checked)}
           />
@@ -437,10 +522,11 @@ function BatchProjects({
           visible.map((p) => {
             const r = current[p.id]
             return (
-              <label key={p.id} className={'batchRow' + (picked.has(p.id) ? ' picked' : '')}>
+              <label key={p.id} className={'batchRow' + (every || picked.has(p.id) ? ' picked' : '')}>
                 <input
                   type="checkbox"
-                  checked={picked.has(p.id)}
+                  disabled={every}
+                  checked={every || picked.has(p.id)}
                   aria-label={'选择项目 ' + p.title}
                   onChange={(e) => toggle([p], e.target.checked)}
                 />
@@ -475,7 +561,13 @@ function BatchProjects({
         <b>已选 {selected.length} 个项目</b>
         {selected.length > checked && <small>含筛选外 {selected.length - checked} 个</small>}
         {!!selected.length && (
-          <button className="link" onClick={() => select(new Set())}>
+          <button
+            className="link"
+            onClick={() => {
+              setEvery(false)
+              select(new Set())
+            }}
+          >
             清空
           </button>
         )}
@@ -483,6 +575,7 @@ function BatchProjects({
         <BatchRightsActions
           name={name}
           target="项目"
+          every={every}
           entries={selected.map((p) => ({
             id: p.id,
             label: p.title + ' · ' + (projectCode(p.code) || '未编号'),
@@ -499,15 +592,23 @@ function BatchProjects({
 type BatchEntry = { id: string; label: string; before: Rights | null }
 type BatchChange = { rights: Rights } | { revoke: true }
 export type BatchSave = (items: Omit<BatchEntry, 'label'>[], change: BatchChange) => Promise<void>
-type BatchReview = { entries: BatchEntry[]; revoke: boolean; skipped: number }
+type BatchReview = { entries: BatchEntry[]; revoke: boolean; skipped: number; every: boolean }
 type BatchPropsForActions = {
+  every?: boolean
   name: string
   target: '成员' | '项目'
   entries: BatchEntry[]
   busy: boolean
   save: BatchSave
 }
-export function BatchRightsActions({ name, target, entries, busy, save }: BatchPropsForActions) {
+export function BatchRightsActions({
+  name,
+  target,
+  entries,
+  busy,
+  save,
+  every = false,
+}: BatchPropsForActions) {
   const [review, preview] = useState<BatchReview>()
   const authorized = entries.filter((e) => e.before)
   async function submit(change: BatchChange) {
@@ -526,7 +627,12 @@ export function BatchRightsActions({ name, target, entries, busy, save }: BatchP
         disabled={busy || !authorized.length}
         title={authorized.length ? '移除所选的已有授权' : '请勾选已加入的' + target}
         onClick={() =>
-          preview({ entries: authorized, revoke: true, skipped: entries.length - authorized.length })
+          preview({
+            entries: authorized,
+            revoke: true,
+            skipped: entries.length - authorized.length,
+            every,
+          })
         }
       >
         <CircleMinus />
@@ -535,11 +641,11 @@ export function BatchRightsActions({ name, target, entries, busy, save }: BatchP
       <button
         type="button"
         className="btn primary"
-        disabled={busy || !entries.length}
-        onClick={() => preview({ entries, revoke: false, skipped: 0 })}
+        disabled={busy || (!every && !entries.length)}
+        onClick={() => preview({ entries, revoke: false, skipped: 0, every })}
       >
         <SlidersHorizontal />
-        统一设置权限
+        {every ? '设置全部项目权限' : '统一设置权限'}
       </button>
       {review && (
         <BatchRightsDialog
@@ -581,9 +687,9 @@ function BatchRightsDialog({
   }, [])
   const added = entries.filter((e) => !e.before).length
   const updated = entries.length - added
-  const first = entries[0].before ?? participant
+  const first = entries[0]?.before ?? participant
   const mixed = entries.some((e) => keys.some((k) => (e.before ?? participant)[k] !== first[k]))
-  const title = revoke ? '批量移除授权' : '批量设置' + target + '权限'
+  const title = revoke ? '批量移除授权' : review.every ? '分享整个工作室' : '批量设置' + target + '权限'
   return createPortal(
     <dialog
       className="batchModal"
@@ -617,6 +723,13 @@ function BatchRightsDialog({
           未勾选的{target}保持不变。
         </p>
       )}
+      {review.every && (
+        <p className="allScopeNote">
+          {revoke
+            ? '同时停止自动分享，并撤销退回箱和回收站内项目的授权。'
+            : '本次权限适用于当前全部项目，也适用于以后新增的项目。请确认分享范围。'}
+        </p>
+      )}
       <div className="batchReview">
         {entries.map((e) => (
           <span key={e.id}>
@@ -629,7 +742,7 @@ function BatchRightsDialog({
       {revoke ? (
         <>
           <p>
-            直接授权和关联设备通过邀请获得的访问权限将一并移除。工作室成员、原有任务和文件共享权限保留。多人邀请链接仍然有效。
+            直接授权和关联设备的项目访问权限将一并移除。被移除的成员不能通过原有链接重新加入，其他人仍可使用。原有任务和文件共享权限保留。
           </p>
           <div className="lanLine">
             <div className="spacer" />
@@ -651,7 +764,7 @@ function BatchRightsDialog({
           {mixed && <p>所选{target}当前权限不同，请核对下方将统一应用的权限。</p>}
           <RightsEditor
             name={name}
-            count={count}
+            count={review.every ? '全部项目（含后续新增）' : count}
             rights={mixed ? participant : first}
             busy={busy}
             cancel={cancel}
