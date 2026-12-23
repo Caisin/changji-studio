@@ -811,3 +811,55 @@ fn two_of_ten_shared_projects_enforce_scoped_reads_writes_exports_and_revocation
     host.profile("制作", false)?;
     Ok(())
 }
+
+#[test]
+fn batch_members_updates_only_selected_people_in_one_project() -> Result<()> {
+    let (home, mut store, mut db, _) = crate::tests::fixture()?;
+    db["members"] = json!([{"id":"m1","group":"a0","name":"小夏"},{"id":"m2","group":"a0","name":"林清"},{"id":"m3","group":"e0","name":"许冬"}]);
+    let mut second = db["projects"][0].clone();
+    second["id"] = json!("p2");
+    second["code"] = json!("AIGC2");
+    second["files"] = json!([]);
+    db["projects"].as_array_mut().unwrap().push(second);
+    store.commit(db, None, None)?;
+    let host = node(home.path())?;
+    host.action(
+        "add_members",
+        json!({"pid":"p1","members":["m1","m3"]}),
+        vec![],
+    )?;
+    host.action(
+        "add_members",
+        json!({"pid":"p2","members":["m1","m2"]}),
+        vec![],
+    )?;
+    let read = |h: &Arc<Lan>, mid: &str| h.action("member_rights", json!({"member":mid}), vec![]);
+    let before = read(&host, "m1")?;
+    let second = read(&host, "m2")?;
+    let other = read(&host, "m3")?;
+    let mut rights = before["p1"].clone();
+    rights["report"] = json!(false);
+    let batch = json!({"pid":"p1","members":[{"id":"m2","before":null},{"id":"m1","before":before["p1"]}],"rights":rights});
+    for id in ["m2", "removed", ""] {
+        let mut invalid = batch.clone();
+        invalid["members"][1]["id"] = json!(id);
+        assert!(host.action("batch_members", invalid, vec![]).is_err());
+    }
+    let mut stale = batch.clone();
+    stale["members"][1]["before"] = rights.clone();
+    assert!(host.action("batch_members", stale, vec![]).is_err());
+    assert_eq!(read(&host, "m1")?, before);
+    assert_eq!(read(&host, "m2")?, second);
+    let mut missing = batch.clone();
+    missing["pid"] = json!("removed");
+    assert!(host.action("batch_members", missing, vec![]).is_err());
+    host.action("batch_members", batch.clone(), vec![])?;
+    assert!(host.action("batch_members", batch, vec![]).is_err());
+    drop(host);
+    let host = node(home.path())?;
+    for mid in ["m1", "m2"] {
+        assert_eq!(read(&host, mid)?, json!({"p1":rights,"p2":before["p2"]}));
+    }
+    assert_eq!(read(&host, "m3")?, other);
+    Ok(())
+}

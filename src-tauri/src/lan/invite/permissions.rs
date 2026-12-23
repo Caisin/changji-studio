@@ -53,59 +53,75 @@ fn checked_rights(v: &Value) -> Result<Rights> {
 }
 
 impl Access {
-    pub(super) fn member_rights(
+    pub(super) fn batch_rights(
         &mut self,
         db: &Value,
         cfg: &Settings,
-        mid: &str,
-        v: &Value,
-        save: bool,
+        target: BatchTarget<'_>,
+        update: Option<&Value>,
     ) -> Result<Value> {
-        let valid: HashSet<&str> = db["projects"]
+        // The same transaction handles either one member or one project.
+        let (field, label) = match target {
+            BatchTarget::Project(_) => ("members", "成员"),
+            BatchTarget::Member(_) => ("projects", "项目"),
+        };
+        let valid: HashSet<&str> = db[field]
             .as_array()
-            .context("项目清单不可用")?
+            .with_context(|| format!("{label}清单不可用"))?
             .iter()
-            .filter(|p| p["stage"] != "discard" && p["deletedAt"].is_null())
+            .filter(|p| {
+                matches!(target, BatchTarget::Project(_))
+                    || (p["stage"] != "discard" && p["deletedAt"].is_null())
+            })
             .filter_map(|p| p["id"].as_str())
+            .filter(|id| !id.is_empty())
             .collect();
         let mut current = Scope::new();
-        for pass in self
-            .passes
-            .values()
-            .filter(|p| !p.revoked && valid.contains(p.project.as_str()))
-        {
-            let belongs = if pass.direct() {
-                pass.member == mid
+        for pass in self.passes.values().filter(|p| !p.revoked) {
+            let mid = if pass.direct() {
+                pass.member.as_str()
+            } else if !pass.device.is_empty() {
+                cfg.contacts
+                    .get(&pass.device)
+                    .map_or("", |c| c.member.as_str())
             } else {
-                !pass.device.is_empty()
-                    && cfg
-                        .contacts
-                        .get(&pass.device)
-                        .is_some_and(|c| c.member == mid)
+                continue;
             };
-            if belongs && !current.contains_key(&pass.project) {
-                current.insert(pass.project.clone(), self.rights(&pass.project, "", mid)?);
+            let id = match target {
+                BatchTarget::Project(pid) if pass.project == pid => mid,
+                BatchTarget::Member(member) if mid == member => pass.project.as_str(),
+                _ => continue,
+            };
+            if valid.contains(id) && !current.contains_key(id) {
+                current.insert(id.to_owned(), self.rights(&pass.project, "", mid)?);
             }
         }
-        if !save {
+        let Some(v) = update else {
             return Ok(json!(current));
-        }
+        };
         let rights = checked_rights(v)?;
-        let changes = v["projects"].as_array().context("请选择项目")?;
-        ensure!(!changes.is_empty(), "请选择项目");
+        let changes = v[field]
+            .as_array()
+            .filter(|items| !items.is_empty())
+            .with_context(|| format!("请选择{label}"))?;
         let mut seen = HashSet::new();
         let mut additions = Vec::new();
+        let pair = |id| match target {
+            BatchTarget::Project(pid) => (pid, id),
+            BatchTarget::Member(mid) => (id, mid),
+        };
         for item in changes {
-            let pid = text(item, "id")?;
+            let id = text(item, "id")?;
             ensure!(
-                valid.contains(pid) && seen.insert(pid),
-                "项目已失效或重复，请刷新后重选"
+                valid.contains(id) && seen.insert(id),
+                "{label}已失效或重复，请刷新后重选"
             );
             ensure!(
-                item.get("before") == Some(&json!(current.get(pid))),
+                item.get("before") == Some(&json!(current.get(id))),
                 "成员的项目权限已变化，请刷新后重选"
             );
-            if !current.contains_key(pid) {
+            if !current.contains_key(id) {
+                let (pid, mid) = pair(id);
                 additions.push(Pass {
                     id: roster_key(pid, mid),
                     project: pid.to_owned(),
@@ -124,13 +140,13 @@ impl Access {
             tx.execute("INSERT INTO passes(id,project,member,device,name,expires,revoked) VALUES(?1,?2,?3,'','',0,0) ON CONFLICT(id) DO UPDATE SET revoked=0",
             [&row.id,&row.project,&row.member])?;
         }
-        let who = subject("", mid);
         let encoded = serde_json::to_string(&rights)?;
         {
             let mut write=tx.prepare("INSERT OR REPLACE INTO project_permissions(project,subject,rights) VALUES(?1,?2,?3)")?;
-            for pid in seen {
-                write.execute([pid, &who, &encoded])?;
-                current.insert(pid.to_owned(), rights);
+            for id in seen {
+                let (pid, mid) = pair(id);
+                write.execute([pid, &subject("", mid), &encoded])?;
+                current.insert(id.to_owned(), rights);
             }
         }
         tx.commit()?;

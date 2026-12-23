@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useEffect, useRef, useState } from 'react'
 import { groupName, projectCode, stages, type DB, type Project } from './model'
 import { Check, Search, X, RefreshCw, SlidersHorizontal } from 'lucide-react'
@@ -62,7 +63,7 @@ export function RightsEditor({
   cancel,
   count,
 }: {
-  count?: number
+  count?: string
   name: string
   rights: Rights
   busy: boolean
@@ -113,7 +114,7 @@ export function RightsEditor({
         ))}
       </div>
       <p>
-        {count ? '统一覆盖所选项目的权限。' : '仅对当前项目生效。'}
+        {!count && '仅对当前项目生效。'}
         已关联的设备共用该成员权限。派单可使用工作室人员名单，调整分工、工时和任务进度。删除、恢复和授权始终由管理员操作。
       </p>
       <div className="lanLine">
@@ -122,7 +123,7 @@ export function RightsEditor({
           取消修改
         </button>
         <button type="button" className="btn primary" disabled={busy} onClick={() => save(draft)}>
-          {count ? '确认应用到 ' + count + ' 个项目' : '保存权限'}
+          {count ? '确认应用到 ' + count : '保存权限'}
         </button>
       </div>
     </div>
@@ -309,7 +310,6 @@ function BatchProjects({
   const [err, fail] = useState('')
   const [busy, working] = useState(false)
   const [review, preview] = useState(false)
-  const modal = useRef<HTMLDialogElement>(null)
   const all = useRef<HTMLInputElement>(null)
   const [refresh, reload] = useState(0)
   const keyword = query.trim().toLowerCase()
@@ -327,9 +327,6 @@ function BatchProjects({
       ),
   )
   const checked = visible.filter((p) => picked.has(p.id)).length
-  const added = selected.filter((p) => !current?.[p.id]).length
-  const first = current?.[selected[0]?.id] ?? participant
-  const mixed = selected.some((p) => keys.some((k) => (current?.[p.id] ?? participant)[k] !== first[k]))
   useEffect(() => {
     let live = true
     setCurrent(undefined)
@@ -349,10 +346,6 @@ function BatchProjects({
   useEffect(() => {
     if (all.current) all.current.indeterminate = checked > 0 && checked < visible.length
   }, [checked, visible.length, current])
-  useEffect(() => {
-    if (review) modal.current?.showModal()
-    else modal.current?.close()
-  }, [review])
   function toggle(items: Project[], on: boolean) {
     const next = new Set(picked)
     items.forEach((p) => (on ? next.add(p.id) : next.delete(p.id)))
@@ -495,47 +488,95 @@ function BatchProjects({
           统一设置权限
         </button>
       </div>
-      <dialog
-        className="batchModal"
-        ref={modal}
-        aria-label="批量设置项目权限"
-        onCancel={(e) => {
-          e.preventDefault()
-          if (!busy) preview(false)
-        }}
-      >
-        {review && (
-          <>
-            <div className="batchHeader">
-              <h2>批量设置项目权限</h2>
-              <button className="icon" aria-label="关闭" disabled={busy} onClick={() => preview(false)}>
-                <X />
-              </button>
-            </div>
-            <p>
-              将加入 {added} 个新项目，更新 {selected.length - added}{' '}
-              个已有项目的权限。未勾选的项目保持不变。
-            </p>
-            <div className="batchReview">
-              {selected.map((p) => (
-                <span key={p.id}>
-                  <Check />
-                  {p.title} · {projectCode(p.code) || '未编号'}
-                </span>
-              ))}
-            </div>
-            {mixed && <p>所选项目当前权限不同，请核对下方将统一应用的权限。</p>}
-            <RightsEditor
-              name={name}
-              count={selected.length}
-              rights={mixed ? participant : first}
-              busy={busy}
-              cancel={() => preview(false)}
-              save={save}
-            />
-          </>
-        )}
-      </dialog>
+      {review && (
+        <BatchRightsDialog
+          name={name}
+          target="项目"
+          entries={selected.map((p) => ({
+            id: p.id,
+            label: p.title + ' · ' + (projectCode(p.code) || '未编号'),
+            before: current?.[p.id] ?? null,
+          }))}
+          busy={busy}
+          cancel={() => preview(false)}
+          save={save}
+        />
+      )}
     </section>
+  )
+}
+
+export type BatchEntry = { id: string; label: string; before: Rights | null }
+export function BatchRightsDialog({
+  name,
+  target,
+  entries,
+  busy,
+  cancel,
+  save,
+}: {
+  name: string
+  target: '成员' | '项目'
+  entries: BatchEntry[]
+  busy: boolean
+  cancel: () => void
+  save: (rights: Rights) => void
+}) {
+  const modal = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const dialog = modal.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  const added = entries.filter((e) => !e.before).length
+  const updated = entries.length - added
+  const first = entries[0].before ?? participant
+  const mixed = entries.some((e) => keys.some((k) => (e.before ?? participant)[k] !== first[k]))
+  const title = '批量设置' + target + '权限'
+  return createPortal(
+    <dialog
+      className="batchModal"
+      ref={modal}
+      aria-label={title}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') e.stopPropagation()
+      }}
+      onCancel={(e) => {
+        e.preventDefault()
+        if (!busy) cancel()
+      }}
+    >
+      <div className="batchHeader">
+        <h2>{title}</h2>
+        <button type="button" className="icon" aria-label="关闭" disabled={busy} onClick={cancel}>
+          <X />
+        </button>
+      </div>
+      <p>
+        {target === '项目'
+          ? '将加入 ' + added + ' 个新项目，更新 ' + updated + ' 个已有项目的权限。'
+          : '将添加 ' + added + ' 位新成员，更新 ' + updated + ' 位已有成员的权限。'}
+        未勾选的{target}保持不变。
+      </p>
+      <div className="batchReview">
+        {entries.map((e) => (
+          <span key={e.id}>
+            <Check />
+            {e.label}
+            {target === '成员' && ' · ' + (e.before ? rightsLabel(e.before) : '新加入')}
+          </span>
+        ))}
+      </div>
+      {mixed && <p>所选{target}当前权限不同，请核对下方将统一应用的权限。</p>}
+      <RightsEditor
+        name={name}
+        count={entries.length + (target === '项目' ? ' 个项目' : ' 位成员')}
+        rights={mixed ? participant : first}
+        busy={busy}
+        cancel={cancel}
+        save={save}
+      />
+    </dialog>,
+    document.body,
   )
 }

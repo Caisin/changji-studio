@@ -175,6 +175,9 @@ try {
             return null
           case 'member_rights':
             return structuredClone(batches[payload.member])
+          case 'batch_members':
+            for (const row of payload.members) batches[row.id][payload.pid] = payload.rights
+            return null
           case 'batch_rights':
             for (const row of payload.projects) batches[payload.member][row.id] = payload.rights
             return structuredClone(batches[payload.member])
@@ -196,7 +199,16 @@ try {
             shared.rev += 'x'
             return { ok: true }
           case 'invites':
-            return roster
+            if (payload.pid !== 'local')
+              return Object.entries(batches)
+                .filter(([, scope]) => scope[payload.pid])
+                .map(([member, scope]) => ({
+                  member,
+                  kind: 'member',
+                  key: member,
+                  rights: scope[payload.pid],
+                }))
+            return structuredClone(roster)
           case 'join':
             status.hosts = [{ ...peer, name: '海岸制作工作室' }]
             status.pending = null
@@ -395,21 +407,25 @@ try {
   await click('邀请成员')
   await p.locator('.inviteRoster input').first().check()
   await p.locator('.inviteRoster input').last().check()
+  await click('统一设置权限')
+  await p.getByRole('dialog', { name: '批量设置成员权限' }).waitFor()
+  await p.keyboard.press('Escape')
+  await p.getByRole('dialog', { name: '批量设置成员权限' }).waitFor({ state: 'hidden' })
   await click('添加所选 · 2')
-  await p.getByText('已添加', { exact: true }).first().waitFor()
+  await p.locator('.inviteRoster').getByText('执行成员', { exact: true }).first().waitFor()
   await click('复制分享链接')
   const link = await p.getByLabel('项目分享链接').inputValue()
   assert.match(link, /^changji:\/\/join\//)
   await p.screenshot({ path: '.evidence/lan-invite.png' })
   await click('取消')
   await click('成员权限')
-  await p.getByRole('button', { name: '设置权限' }).first().click()
+  await p.getByRole('button', { name: '设置权限', exact: true }).first().click()
   await click('项目统筹')
   await p.getByLabel('导出 Excel', { exact: true }).uncheck()
   if (await p.locator('.toast').isVisible()) await p.locator('.toast').click()
   await p.screenshot({ path: '.evidence/permissions.png' })
   await click('保存权限')
-  await p.getByText('自定义', { exact: true }).waitFor()
+  await p.locator('.inviteRoster').getByText('自定义', { exact: true }).waitFor()
   const assigned = await p.evaluate(() => window.calls.find((c) => c.op === 'set_rights').payload)
   assert.equal(assigned.rights.assign, true)
   assert.equal(assigned.rights.export, false)
@@ -457,8 +473,53 @@ try {
   await p.getByLabel('筛选项目').selectOption('assigned')
   assert.equal(await p.locator('.batchRow.picked').count(), 0)
   assert.equal(await p.locator('.batchRow .assigned').count(), 4)
+  if (await p.locator('.toast').isVisible()) await p.locator('.toast').click()
   await click('按项目设置')
   console.log('按成员批量设置通过，含成员切换、跨搜索勾选、全选、预览取消、授权 3 个项目和窄屏')
+
+  const choosePerson = (name) => p.getByLabel('选择成员 资产一组 · ' + name, { exact: true })
+  const projectPicker = p.getByLabel('权限项目')
+  const memberSearch = p.getByLabel('搜索分组或成员')
+  const memberCalls = () => p.evaluate(() => window.calls.filter((c) => c.op === 'batch_members'))
+  await choosePerson('夏雨').check()
+  await projectPicker.selectOption('p2')
+  await p.locator('.inviteRoster').getByText('自定义').waitFor()
+  assert.equal(await choosePerson('夏雨').isChecked(), false)
+  await choosePerson('林清').check()
+  await memberSearch.fill('夏雨')
+  await p.getByLabel('全选筛选结果').check()
+  await p.getByText('含筛选外 1 位').waitFor()
+  await memberSearch.fill('')
+  await p.getByText('已选 2 位成员').waitFor()
+  await p.screenshot({ path: '.evidence/batch-members.png' })
+  await p.setViewportSize({ width: 1000, height: 680 })
+  assert.ok(await p.locator('.memberActions').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+  await click('统一设置权限')
+  const review = p.getByRole('dialog', { name: '批量设置成员权限' })
+  await review.getByText(/将添加 1 位新成员，更新 1 位已有成员的权限/).waitFor()
+  assert.equal(await review.locator('.batchReview span').count(), 2)
+  await click('取消修改')
+  assert.equal((await memberCalls()).length, 0)
+  await p.setViewportSize({ width: 1260, height: 870 })
+  await click('统一设置权限')
+  await click('仅查看')
+  await review.getByLabel('查看项目详情').check()
+  await p.screenshot({ path: '.evidence/batch-member-apply.png' })
+  await click('确认应用到 2 位成员')
+  await p.getByText('已选 0 位成员').waitFor()
+  const submissions = await memberCalls()
+  assert.equal(submissions.length, 1)
+  const applied = submissions[0].payload
+  assert.equal(applied.pid, 'p2')
+  assert.deepEqual(applied.members, [
+    { id: 'm1', before: null },
+    { id: 'm2', before: batch[0].payload.rights },
+  ])
+  assert.equal(applied.rights.details, true)
+  assert.equal(applied.rights.report, false)
+  assert.equal(applied.rights.assign, false)
+  assert.equal(await p.locator('.inviteRoster strong').count(), 2)
+  console.log('按项目批量设置通过，含项目切换、跨搜索全选、取消、混合新老成员和单次提交')
 
   await p.locator('.nav').filter({ hasText: '剧本池' }).click()
   await p.evaluate((link) => (window.deviceStatus.pending = link), link)

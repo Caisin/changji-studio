@@ -221,19 +221,31 @@ impl Access {
         Ok(())
     }
 }
+enum BatchTarget<'a> {
+    Member(&'a str),
+    Project(&'a str),
+}
+
 impl Lan {
     pub fn invite_action(&self, op: &str, v: &Value) -> Result<Value> {
-        if matches!(op, "member_rights" | "batch_rights") {
+        if matches!(op, "member_rights" | "batch_rights" | "batch_members") {
             let store = self.store.lock().unwrap();
             let db = store.load()?.db;
-            let mid = text(v, "member")?;
-            ensure!(
-                !mid.is_empty() && member(&db, mid).is_some(),
-                "成员已移除，请重新选择"
-            );
+            let target = if op == "batch_members" {
+                let pid = text(v, "pid")?;
+                project(&db, pid)?;
+                BatchTarget::Project(pid)
+            } else {
+                let mid = text(v, "member")?;
+                ensure!(
+                    !mid.is_empty() && member(&db, mid).is_some(),
+                    "成员已移除，请重新选择"
+                );
+                BatchTarget::Member(mid)
+            };
             let mut access = self.access.lock().unwrap();
             let cfg = self.config.lock().unwrap();
-            return access.member_rights(&db, &cfg, mid, v, op == "batch_rights");
+            return access.batch_rights(&db, &cfg, target, (op != "member_rights").then_some(v));
         }
         let pid = text(v, "pid")?;
         let db = self.store.lock().unwrap().load()?.db;
@@ -492,13 +504,16 @@ mod tests {
             inbox: false,
         })?;
         access.revoke(&roster_key("p3", "m1"), "p3")?;
-        let read = |a: &mut Access, mid: &str| a.member_rights(&db, &cfg, mid, &json!({}), false);
+        let read =
+            |a: &mut Access, mid: &str| a.batch_rights(&db, &cfg, BatchTarget::Member(mid), None);
         let before = read(&mut access, "m1")?;
         assert_eq!(before.as_object().unwrap().len(), 2);
         let other = read(&mut access, "m2")?;
         let ro = json!({"report":false,"details":false,"edit":false,"team":false,"deliver":false,"assign":false,"export":false});
         let payload = json!({"projects":[{"id":"p1","before":before["p1"]},{"id":"p2","before":null}],"rights":ro});
-        let save = |a: &mut Access, v: &Value| a.member_rights(&db, &cfg, "m1", v, true);
+        let save = |a: &mut Access, v: &Value| {
+            a.batch_rights(&db, &cfg, BatchTarget::Member("m1"), Some(v))
+        };
         for pid in ["p1", "p4", "p5", "missing"] {
             let mut invalid = payload.clone();
             invalid["projects"][1]["id"] = json!(pid);
@@ -509,6 +524,12 @@ mod tests {
         assert!(save(&mut access, &invalid).is_err());
         access.rules.execute_batch("CREATE TEMP TRIGGER reject_batch BEFORE INSERT ON project_permissions BEGIN SELECT RAISE(ABORT, 'test rollback'); END;")?;
         assert!(save(&mut access, &payload).is_err());
+        let members =
+            json!({"members":[{"id":"m1","before":null},{"id":"m2","before":null}],"rights":ro});
+        assert!(access
+            .batch_rights(&db, &cfg, BatchTarget::Project("p2"), Some(&members))
+            .is_err());
+        assert_eq!(read(&mut access, "m2")?, other);
         assert_eq!(read(&mut access, "m1")?, before);
         assert_eq!(
             access
@@ -529,11 +550,21 @@ mod tests {
             &mut access,
             &json!({"projects":[{"id":"p3","before":before["p3"]}],"rights":ro}),
         )?;
+        let members = json!({"members":[{"id":"m1","before":ro},{"id":"m2","before":null}],"rights":before["p3"]});
+        access.batch_rights(&db, &cfg, BatchTarget::Project("p3"), Some(&members))?;
         assert!(access.passes[&roster_key("p3", "m1")].revoked);
+        assert_eq!(read(&mut access, "m1")?["p3"], before["p3"]);
+        assert_eq!(read(&mut access, "m2")?["p3"], before["p3"]);
         drop(access);
         let mut access = Access::open(dir.path())?;
-        assert_eq!(read(&mut access, "m1")?, json!({"p1":ro,"p2":ro,"p3":ro}));
-        assert_eq!(read(&mut access, "m2")?, other);
+        assert_eq!(
+            read(&mut access, "m1")?,
+            json!({"p1":ro,"p2":ro,"p3":before["p3"]})
+        );
+        assert_eq!(
+            read(&mut access, "m2")?,
+            json!({"p1":other["p1"],"p3":before["p3"]})
+        );
         access.revoke(&roster_key("p2", "m1"), "p2")?;
         assert!(read(&mut access, "m1")?.get("p2").is_none());
         save(

@@ -32,6 +32,7 @@ import {
   Inbox,
   RefreshCw,
   UserRound,
+  SlidersHorizontal,
   Monitor,
   HardDrive,
   ArrowUp,
@@ -39,7 +40,15 @@ import {
 import { type DB, projectCode, groupName, stages, type Stage, empty } from './model'
 import { native } from './io'
 import './lan.css'
-import { BatchPermissions, RightsEditor, type Rights, rightsLabel, participant } from './ProjectRights'
+import {
+  BatchPermissions,
+  BatchRightsDialog,
+  type BatchEntry,
+  RightsEditor,
+  type Rights,
+  rightsLabel,
+  participant,
+} from './ProjectRights'
 type Job = {
   report?: boolean
   id: string
@@ -1070,7 +1079,7 @@ export function PermissionPage(props: PageProps) {
       ) : (
         <>
           <div className="projectPick">
-            <p className="intro">选择项目，在成员旁点「设置权限」。文件共享在局域网协作中单独设置。</p>
+            <p className="intro">选择项目，勾选成员后统一设置权限。文件共享单独授权。</p>
             {pid && (
               <select aria-label="权限项目" value={pid} onChange={(e) => select(e.target.value)}>
                 {projects.map((p) => (
@@ -1102,17 +1111,50 @@ export function ProjectInvite({
   const [custom, configure] = useState('')
   const [opened, open] = useState(always),
     [members, pick] = useState<string[]>([]),
-    [rows, list] = useState<InviteRow[]>([]),
+    [rows, list] = useState<InviteRow[]>(),
     [link, show] = useState(''),
     [ip, address] = useState(''),
     [busy, working] = useState(false),
     [query, search] = useState('')
   const info = lan.status
   const addr = ip || info?.ips[0] || ''
-  const assigned = new Set(rows.filter((r) => r.kind === 'member').map((r) => r.member))
+  const [review, preview] = useState<BatchEntry[]>()
+  const all = useRef<HTMLInputElement>(null)
+  const project = db.projects.find((p) => p.id === pid)
+  const assigned = new Map(
+    (rows ?? [])
+      .filter((r) => r.kind !== 'link' && r.member)
+      .map((r) => [r.member, r.rights ?? participant]),
+  )
+  const picked = new Set(members)
+  const selected = db.members.filter((m) => picked.has(m.id))
+  const canAdd = selected.length > 0 && selected.every((m) => !assigned.has(m.id))
   const visible = db.members.filter((m) =>
     (groupName(db, m.group) + m.name).toLowerCase().includes(query.trim().toLowerCase()),
   )
+  const checked = visible.filter((m) => picked.has(m.id)).length
+  useEffect(() => {
+    if (all.current) all.current.indeterminate = checked > 0 && checked < visible.length
+  }, [checked, visible.length, opened])
+  function toggle(items: DB['members'], on: boolean) {
+    const next = new Set(members)
+    items.forEach((m) => (on ? next.add(m.id) : next.delete(m.id)))
+    pick([...next])
+  }
+  async function saveBatch(rights: Rights) {
+    if (!review || busy) return
+    await run(async () => {
+      await command('batch_members', {
+        pid,
+        members: review.map(({ id, before }) => ({ id, before })),
+        rights,
+      })
+      pick([])
+      search('')
+      toast('已为 ' + review.length + ' 位成员设置项目权限')
+    })
+    preview(undefined)
+  }
   const memberLabel = (id: string) => {
     const m = db.members.find((x) => x.id === id)
     return m ? groupName(db, m.group) + ' · ' + m.name : '成员已删除'
@@ -1177,7 +1219,17 @@ export function ProjectInvite({
       {opened && (
         <>
           <div className="lanLine">
-            <b>直接添加</b>
+            <label className="memberSelectAll">
+              <input
+                ref={all}
+                type="checkbox"
+                aria-label="全选筛选结果"
+                disabled={busy || !rows || !visible.length}
+                checked={visible.length > 0 && checked === visible.length}
+                onChange={(e) => toggle(visible, e.target.checked)}
+              />
+              {query.trim() ? '全选搜索结果' : '全选成员'} · {visible.length}
+            </label>
             <input
               aria-label="搜索分组或成员"
               placeholder="搜索分组或成员"
@@ -1187,46 +1239,92 @@ export function ProjectInvite({
                 if (e.key === 'Enter') e.preventDefault()
               }}
             />
-            <div className="spacer" />
-            <button
-              type="button"
-              className="btn primary"
-              disabled={!members.length || busy}
-              onClick={() =>
-                run(async () => {
-                  await command('add_members', { pid, members })
-                  toast('已添加 ' + members.length + ' 位项目成员')
-                  pick([])
-                  search('')
-                })
-              }
-            >
-              <Check />
-              添加所选{members.length ? ' · ' + members.length : ''}
-            </button>
           </div>
           <div className="inviteRoster">
-            {visible.map((m) => (
-              <label key={m.id}>
-                <input
-                  type="checkbox"
-                  disabled={assigned.has(m.id) || busy}
-                  checked={assigned.has(m.id) || members.includes(m.id)}
-                  onChange={(e) =>
-                    pick(e.target.checked ? [...members, m.id] : members.filter((v) => v !== m.id))
-                  }
-                />
-                <span>{memberLabel(m.id)}</span>
-                <small>{assigned.has(m.id) ? '已添加' : connection(m.id)}</small>
-              </label>
-            ))}
+            {visible.map((m) => {
+              const rights = assigned.get(m.id)
+              const label = groupName(db, m.group) + ' · ' + m.name
+              return (
+                <label key={m.id} className={picked.has(m.id) ? 'picked' : ''} title={label}>
+                  <input
+                    type="checkbox"
+                    aria-label={'选择成员 ' + label}
+                    disabled={!rows || busy}
+                    checked={picked.has(m.id)}
+                    onChange={(e) => toggle([m], e.target.checked)}
+                  />
+                  <span>{label}</span>
+                  <small>{connection(m.id)}</small>
+                  {rights ? (
+                    <strong>{rightsLabel(rights)}</strong>
+                  ) : (
+                    <em>{rows ? '未加入' : '读取中'}</em>
+                  )}
+                </label>
+              )
+            })}
             {!visible.length && (
               <p>
                 {db.members.length ? '未找到匹配的成员' : '可先在工作室设置中添加资产组或剪辑组成员。'}
               </p>
             )}
           </div>
-          <p>离线成员也可以直接添加。已关联设备下次上线即可查看，未关联时请在「局域网协作」绑定设备。</p>
+          <div className="batchBar memberActions">
+            <b>已选 {selected.length} 位成员</b>
+            {selected.length > checked && <small>含筛选外 {selected.length - checked} 位</small>}
+            {!!selected.length && (
+              <button type="button" className="link" disabled={busy} onClick={() => pick([])}>
+                清空
+              </button>
+            )}
+            <div className="spacer" />
+            {canAdd && (
+              <button
+                type="button"
+                className="btn"
+                disabled={busy || !rows}
+                onClick={() =>
+                  run(async () => {
+                    await command('add_members', { pid, members: selected.map((m) => m.id) })
+                    toast('已添加 ' + selected.length + ' 位项目成员')
+                    pick([])
+                    search('')
+                  })
+                }
+              >
+                添加所选 · {selected.length}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy || !rows || !selected.length}
+              onClick={() => {
+                configure('')
+                preview(
+                  selected.map((m) => ({
+                    id: m.id,
+                    label: groupName(db, m.group) + ' · ' + m.name,
+                    before: assigned.get(m.id) ?? null,
+                  })),
+                )
+              }}
+            >
+              <SlidersHorizontal />
+              统一设置权限
+            </button>
+          </div>
+          {review && (
+            <BatchRightsDialog
+              target="成员"
+              entries={review}
+              busy={busy}
+              name={project ? project.title + ' · ' + projectCode(project.code) : '当前项目'}
+              cancel={() => preview(undefined)}
+              save={saveBatch}
+            />
+          )}
+          <p>可勾选离线成员。保存权限时自动加入项目，未关联设备的成员可在「局域网协作」中绑定。</p>
           <div className="lanLine passRow">
             <b>多人邀请链接</b>
             <div className="spacer" />
@@ -1257,7 +1355,7 @@ export function ProjectInvite({
               value={link}
             />
           )}
-          {rows.map((r) => (
+          {rows?.map((r) => (
             <div key={r.key}>
               <div className="lanLine passRow">
                 <b>

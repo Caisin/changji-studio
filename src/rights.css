@@ -371,3 +371,42 @@
     gap: 6px;
   }
 }
+.rightsPage .inviteRoster {
+  max-height: min(34vh, 320px);
+}
+.projectInvite .memberSelectAll {
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+}
+.memberSelectAll input[type='checkbox'] {
+  accent-color: var(--purple);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+.projectInvite .inviteRoster label.picked {
+  border-color: #b3a8fa;
+  background: #f6f4ff;
+}
+.inviteRoster strong {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--purple);
+  white-space: nowrap;
+}
+.projectInvite .memberActions {
+  padding: 10px 0 0;
+  flex-wrap: wrap;
+}
+.inviteRoster em {
+  font-size: 12px;
+  font-style: normal;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.projectInvite .inviteRoster {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+}
