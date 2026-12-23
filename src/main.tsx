@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import {
+  Network,
   Clapperboard,
   LayoutDashboard,
   Files,
@@ -107,8 +108,10 @@ import {
 import { identify, projectCode } from './model'
 import type { Preview } from './interchange'
 import './style.css'
+import { LanPage, useLan } from './Lan'
 
 const pages = {
+  lan: '局域网协作',
   home: '制作总览',
   pool: '剧本池',
   active: '导演制作',
@@ -124,6 +127,7 @@ const pages = {
 }
 type Page = keyof typeof pages
 const icons: Record<Page, LucideIcon> = {
+  lan: Network,
   home: LayoutDashboard,
   pool: Files,
   active: Clapperboard,
@@ -412,6 +416,31 @@ function App() {
       toast(result.warning || summary)
     })
   }
+  const lan = useLan()
+  const lanPage = useRef(false)
+  lanPage.current = page === 'lan'
+  const synced = useRef(0)
+  useEffect(() => {
+    const changes = lan.status?.changes
+    if (!changes || synced.current === changes || !ready || example || busy || editor || lock.current)
+      return
+    let cancelled = false
+    io<View>('load')
+      .then((v) => {
+        if (cancelled || lock.current) return
+        synced.current = changes
+        if (v.db && v.db.rev > db.rev) {
+          apply(v)
+          toast('协作成员已更新任务进度')
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) toast(String(e))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [lan.status?.changes, ready, example, busy, editor, db.rev])
   const importRef = useRef(importBatch)
   importRef.current = importBatch
   useEffect(() => {
@@ -421,7 +450,8 @@ function App() {
       ? getCurrentWebview().onDragDropEvent(({ payload: e }) => {
           if (e.type === 'drop') {
             setDrag(false)
-            importRef.current(e.paths)
+            if (lanPage.current) window.dispatchEvent(new CustomEvent('lan-drop', { detail: e.paths }))
+            else importRef.current(e.paths)
           } else setDrag(e.type !== 'leave')
         })
       : null
@@ -553,6 +583,9 @@ function App() {
         {!fold && (
           <>
             {pages[key]}
+            {key === 'lan' && lan.status?.online && (
+              <span className="lanDot on" title="在线" style={{ marginLeft: 'auto' }} />
+            )}
             {key === 'pool' && pool.length > 0 ? <small>{pool.length}</small> : null}
           </>
         )}
@@ -2300,6 +2333,7 @@ function App() {
           <label>协作分组</label>
           {nav('a')}
           {nav('e')}
+          {nav('lan')}
           <label>交付管理</label>
           {nav('film')}
           {nav('done')}
@@ -2383,7 +2417,12 @@ function App() {
                   <i />
                   示例数据，修改仅本次有效
                 </span>
-                <button onClick={() => start(false)}>
+                <button
+                  onClick={async () => {
+                    await start(false)
+                    if (page === 'lan') go('lan')
+                  }}
+                >
                   进入我的工作室 <ArrowRight />
                 </button>
               </div>
@@ -2393,15 +2432,26 @@ function App() {
                 有 {missing.length} 份关联文件丢失，请检查管理目录后刷新。
               </div>
             )}
-            {query
-              ? listPage()
-              : page === 'home'
-                ? dashboard()
-                : ['plan', 'a', 'e', 'film'].includes(page)
-                  ? calendar()
-                  : ['settings', 'data', 'logs'].includes(page)
-                    ? tools()
-                    : listPage()}
+            {query ? (
+              listPage()
+            ) : page === 'lan' ? (
+              example ? (
+                <section className="card lanPad">
+                  <h1>局域网协作</h1>
+                  <p>示例工作室不会对外共享。点击上方「进入我的工作室」，再打开局域网协作即可上线。</p>
+                </section>
+              ) : (
+                <LanPage db={db} lan={lan} toast={toast} />
+              )
+            ) : page === 'home' ? (
+              dashboard()
+            ) : ['plan', 'a', 'e', 'film'].includes(page) ? (
+              calendar()
+            ) : ['settings', 'data', 'logs'].includes(page) ? (
+              tools()
+            ) : (
+              listPage()
+            )}
           </div>
         </div>
       </main>
@@ -2415,7 +2465,7 @@ function App() {
       {drag && (
         <div className="drag">
           <Upload />
-          松开以导入到我的工作室
+          {page === 'lan' ? '松开以上传至已打开的可写共享目录' : '松开以导入到我的工作室'}
         </div>
       )}
     </div>

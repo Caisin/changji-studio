@@ -1,0 +1,217 @@
+use super::*;
+fn node(home: &Path) -> Result<Arc<Lan>> {
+    Lan::new(
+        home.to_owned(),
+        Arc::new(Mutex::new(Store {
+            home: home.into(),
+            pending: HashMap::new(),
+        })),
+    )
+}
+#[test]
+fn settings_survive_reopen_and_beacons_expire() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let a = node(home.path())?;
+    assert!(!a.online());
+    let id = a.key.id.clone();
+    let peer = "a".repeat(64);
+    {
+        let mut config = a.config.lock().unwrap();
+        config.set("场务".into(), true)?;
+        config.save(Contact {
+            id: peer.clone(),
+            alias: "外协".into(),
+            member: "m1".into(),
+            inbox: true,
+            access: 1,
+        })?;
+    }
+    drop(a);
+    let a = node(home.path())?;
+    assert_eq!(a.key.id, id);
+    assert_eq!(a.status()["name"], "场务");
+    assert_eq!(a.status()["peers"][0]["grant"]["member"], "m1");
+    let beacon = json!({"id":peer,"name":"工作机","protocol":"changji-1"}).to_string();
+    assert!(a.beacon("203.0.113.1".parse()?, beacon.as_bytes()).is_err());
+    let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    rx.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    tx.send_to(beacon.as_bytes(), rx.local_addr()?)?;
+    let mut buf = [0; 1024];
+    let (n, source) = rx.recv_from(&mut buf)?;
+    let IpAddr::V4(ip) = source.ip() else {
+        bail!("expected IPv4")
+    };
+    a.beacon(ip, &buf[..n])?;
+    assert_eq!(a.status()["peers"][0]["name"], "工作机");
+    a.peers.lock().unwrap().get_mut(&peer).unwrap().at -= Duration::from_secs(TTL + 1);
+    assert!(a.status()["peers"][0]["ip"].is_null());
+    let mut contact = a.allow(&peer, "list", 0)?;
+    assert!(a.allow(&peer, "put", 0).is_err());
+    contact.access = 0;
+    a.config.lock().unwrap().save(contact)?;
+    assert!(a.allow(&peer, "list", 0).is_err());
+    a.profile("场务", false)?;
+    assert!(a.allow(&peer, "send", 0).is_err());
+    Ok(())
+}
+#[test]
+fn loopback_share_transfer_and_scoped_tasks() -> Result<()> {
+    let (home, mut store, mut db, _) = crate::tests::fixture()?;
+    db["projects"][0]["dir"] = json!("d0");
+    db["projects"][0]["stage"] = json!("active");
+    db["members"] = json!([{"id":"m1","name":"夏雨","group":"a0"}]);
+    db["tasks"] = json!([
+        {"id":"t1","assignee":"m1","pid":"p1","group":"a0","day":"2026-02-09","done":false,"notes":"布景"},
+        {"id":"t2","pid":"p1","group":"a0","day":"2026-02-12","done":false,"notes":"未授权"}
+    ]);
+    store.commit(db, None, None)?;
+    let b = node(home.path())?;
+    let src = tempfile::tempdir()?;
+    let a = node(src.path())?;
+    a.config.lock().unwrap().online = true;
+    b.config.lock().unwrap().online = true;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    a.test_port
+        .store(listener.local_addr()?.port() as usize, SeqCst);
+    listener.set_nonblocking(true)?;
+    let server = b.clone();
+    let handle = thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(35);
+        while server.online() && Instant::now() < until {
+            let Ok((stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            if let Ok(mut channel) = Channel::start(stream, &server.key, false) {
+                if let Err(e) = server.serve(&mut channel, Ipv4Addr::LOCALHOST, 0) {
+                    let _ = channel.send(json!({"error":e.to_string()}));
+                }
+            }
+        }
+    });
+    let hello = a.action("probe", json!({"ip":"127.0.0.1"}), vec![])?;
+    assert_eq!(hello["id"], b.key.id);
+    let id = &b.key.id;
+    let payload = json!({"id":id,"path":[]});
+    assert!(a.action("list", payload.clone(), vec![]).is_err());
+    let mut c = Contact {
+        id: a.key.id.clone(),
+        alias: "小夏".into(),
+        member: "m1".into(),
+        inbox: true,
+        access: 2,
+    };
+    b.config.lock().unwrap().save(c.clone())?;
+    let input = src.path().join("文件夹");
+    fs::create_dir(&input)?;
+    let data = vec![19; wire::CHUNK * 3 + 3];
+    fs::write(input.join("测试.bin"), &data)?;
+    fs::write(input.join("空.txt"), "")?;
+    a.action("send", payload.clone(), vec![input.join("测试.bin")])?;
+    assert_eq!(
+        fs::read(
+            home.path()
+                .join(files::INBOX)
+                .join(&a.key.id[..16])
+                .join("测试.bin")
+        )?,
+        data
+    );
+    a.action("drop", json!({"id":id,"paths":[input],"path":[]}), vec![])?;
+    assert!(a
+        .action("put", payload.clone(), vec![input.clone()])
+        .is_err());
+    // Exercise native file clipboard only on an ephemeral GitHub-hosted desktop.
+    if std::env::var("CHANGJI_RUNNER_TYPE").as_deref() == Ok("github-hosted")
+        && std::env::var("CHANGJI_TEST_CLIPBOARD").as_deref() == Ok("1")
+    {
+        a.action(
+            "copy",
+            json!({"id":id,"path":["文件夹"],"name":"测试.bin","folder":false}),
+            vec![],
+        )?;
+        a.action("paste", payload.clone(), vec![])?;
+        assert_eq!(
+            fs::read(home.path().join(files::SHARE).join("测试.bin"))?,
+            data
+        );
+        a.action(
+            "trash",
+            json!({"id":id,"path":[],"name":"测试.bin"}),
+            vec![],
+        )?;
+    }
+    let dest = src.path().join("接收");
+    fs::create_dir(&dest)?;
+    a.action(
+        "download",
+        json!({"id":id,"path":[],"folder":true,"name":"文件夹"}),
+        vec![dest.clone()],
+    )?;
+    assert_eq!(fs::read(dest.join("文件夹/测试.bin"))?, data);
+    assert_eq!(fs::metadata(dest.join("文件夹/空.txt"))?.len(), 0);
+    a.action(
+        "rename",
+        json!({"id":id,"path":[],"name":"文件夹","to":"成片"}),
+        vec![],
+    )?;
+    assert!(a
+        .action("list", json!({"id":id,"path":[".."]}), vec![])
+        .is_err());
+    a.action("trash", json!({"id":id,"path":[],"name":"成片"}), vec![])?;
+    assert_eq!(
+        a.action("list", payload.clone(), vec![])?["rows"],
+        json!([])
+    );
+    assert!(fs::read_dir(home.path().join(files::TRASH))?.count() >= 1);
+    let list = a.action("tasks", payload.clone(), vec![])?;
+    assert_eq!(list["rows"].as_array().unwrap().len(), 1);
+    assert!(!list.to_string().contains("未授权"));
+    let mut report = json!({"id":id,"rev":list["rev"],"task":"t2","notes":"完成布景","done":true});
+    assert!(a.action("report", report.clone(), vec![]).is_err());
+    report["task"] = json!("t1");
+    a.action("report", report.clone(), vec![])?;
+    assert!(a.action("report", report, vec![]).is_err());
+    assert_eq!(store.load()?.db["tasks"][0]["notes"], "完成布景");
+    c.access = 1;
+    c.member.clear();
+    b.config.lock().unwrap().save(c)?;
+    assert!(a
+        .action(
+            "mkdir",
+            json!({"id":id,"path":[],"name":"不应成功"}),
+            vec![]
+        )
+        .is_err());
+    assert!(a.action("tasks", payload, vec![]).is_err());
+    b.config.lock().unwrap().online = false;
+    handle.join().unwrap();
+    Ok(())
+}
+#[test]
+fn share_path_guards() -> Result<()> {
+    for name in [
+        "..",
+        ".",
+        "a/b",
+        "C:\\file",
+        "a:stream",
+        "nul.txt",
+        "COM1",
+        "secret.",
+        "desktop.ini",
+        ".private",
+        "",
+    ] {
+        assert!(files::name(name).is_err(), "{name}");
+    }
+    #[cfg(unix)]
+    {
+        let tmp = tempfile::tempdir()?;
+        let dir = files::base(tmp.path(), files::SHARE)?;
+        std::os::unix::fs::symlink(tmp.path(), tmp.path().join(files::SHARE).join("outside"))?;
+        assert!(files::walk(dir, &["outside".into()]).is_err());
+    }
+    Ok(())
+}

@@ -40,7 +40,9 @@ try {
             Start-Sleep -Seconds 3
             $process.Refresh()
             if ($process.HasExited -or -not $process.Responding) { throw 'Window not responding' }
-            Write-Host 'Native window is responsive'
+            if (-not (Test-Path "$env:APPDATA/studio.changji.desk/lan.sqlite3") -or
+                -not (Test-Path "$env:APPDATA/studio.changji.desk/lan-device.key")) { throw 'LAN service did not initialize' }
+            Write-Host 'Native window is responsive and LAN settings are initialized'
             return
         }
     }

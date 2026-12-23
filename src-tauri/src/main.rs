@@ -14,6 +14,7 @@ use std::{
 use tauri::Manager;
 use uuid::Uuid;
 
+mod lan;
 mod recovery;
 mod storage;
 mod validation;
@@ -39,7 +40,7 @@ struct Store {
     home: PathBuf,
     pending: HashMap<String, PathBuf>,
 }
-struct App(Mutex<Store>, #[allow(dead_code)] File);
+struct App(std::sync::Arc<Mutex<Store>>, #[allow(dead_code)] File);
 fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key].as_str().ok_or_else(|| anyhow!("数据字段无效 {key}"))
 }
@@ -543,23 +544,23 @@ fn main() {
             if lock.try_lock().is_err() {
                 return Err("场记统筹已在运行".into());
             }
-            app.manage(App(
-                Mutex::new(Store {
-                    home,
-                    pending: HashMap::new(),
-                }),
-                lock,
-            ));
+            let store = std::sync::Arc::new(Mutex::new(Store {
+                home: home.clone(),
+                pending: HashMap::new(),
+            }));
+            app.manage(App(store.clone(), lock));
+            lan::setup(app, home, store)?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![workspace])
+        .on_window_event(lan::close)
+        .invoke_handler(tauri::generate_handler![workspace, lan::client::network])
         .run(tauri::generate_context!())
         .expect("场记统筹启动失败");
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture() -> Result<(tempfile::TempDir, Store, Value, PathBuf)> {
+    pub(super) fn fixture() -> Result<(tempfile::TempDir, Store, Value, PathBuf)> {
         let temp = tempfile::tempdir()?;
         let mut store = Store {
             home: temp.path().to_owned(),

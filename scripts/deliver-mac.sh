@@ -19,6 +19,7 @@ ditto -x -k "$tmp/场记统筹-macOS-通用版.zip" "$tmp/check"
 check="$tmp/check/场记统筹/场记统筹.app"
 codesign --verify --deep --strict --verbose=2 "$check"
 bin="$check/Contents/MacOS/changji"
+plutil -extract NSLocalNetworkUsageDescription raw "$check/Contents/Info.plist" >/dev/null
 lipo "$bin" -verify_arch arm64 x86_64
 lipo -archs "$bin"
 for arch in arm64 x86_64; do
@@ -30,6 +31,7 @@ for(const asset of fs.readdirSync('dist/assets').filter(name=>/\.(css|js)$/.test
  assert(binary.includes(asset),'交付文件未包含前端资源 '+asset)
 }
 assert(binary.includes('文件校验.json'),'缺少完整备份校验')
+assert(binary.includes('lan.sqlite3'),'缺少局域网配置')
 assert(binary.includes('studio.sqlite3'),'缺少 SQLite 存储模块')
 assert(binary.includes('无效的收件目录'),'缺少自动接收功能')
 JS
