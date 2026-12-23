@@ -532,6 +532,10 @@ async fn workspace(app: tauri::State<'_, App>, op: String, payload: Value) -> Re
 }
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            lan::reveal(app)
+        }))
+        .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
             let home = app.path().app_data_dir()?;
             fs::create_dir_all(&home)?;

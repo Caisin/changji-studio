@@ -65,6 +65,19 @@ fn loopback_share_transfer_and_scoped_tasks() -> Result<()> {
         {"id":"t1","assignee":"m1","pid":"p1","group":"a0","day":"2026-02-09","done":false,"notes":"布景"},
         {"id":"t2","pid":"p1","group":"a0","day":"2026-02-12","done":false,"notes":"未授权"}
     ]);
+    let mut other = db["projects"][0].clone();
+    other["id"] = json!("p2");
+    other["title"] = json!("另一部作品");
+    other["code"] = json!("AIGC-999");
+    other["episodes"] = json!(99);
+    other["files"] = json!([]);
+    db["projects"].as_array_mut().unwrap().push(other);
+    db["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"m2","name":"林清","group":"a0"}));
+    db["tasks"].as_array_mut().unwrap().push(json!({"id":"t3","assignee":"m2","pid":"p2","group":"a0","day":"2026-02-10","done":true,"notes":"其他项目素材"}));
+    db["tasks"].as_array_mut().unwrap().push(json!({"id":"t4","assignee":"m1","pid":"p2","group":"a0","day":"2026-02-11","done":false,"notes":"未加入的项目"}));
     store.commit(db, None, None)?;
     let b = node(home.path())?;
     let src = tempfile::tempdir()?;
@@ -165,7 +178,55 @@ fn loopback_share_transfer_and_scoped_tasks() -> Result<()> {
         json!([])
     );
     assert!(fs::read_dir(home.path().join(files::TRASH))?.count() >= 1);
+    assert!(
+        a.action("tasks", payload.clone(), vec![]).is_err(),
+        "member association alone must not grant projects"
+    );
+    let issued = b.action(
+        "issue",
+        json!({"pid":"p1","member":"m1","ip":"127.0.0.1"}),
+        vec![],
+    )?;
+    let link = issued["link"].as_str().unwrap();
+    assert!(!link.contains("p1"));
+    let other_dir = tempfile::tempdir()?;
+    let other = node(other_dir.path())?;
+    other.test_port.store(a.test_port.load(SeqCst), SeqCst);
+    other.config.lock().unwrap().online = true;
+    let accept = json!({"link":link});
+    let result = a.action("join", accept.clone(), vec![])?;
+    assert_eq!(result["title"], "长河");
+    assert_eq!(a.status()["hosts"][0]["id"], *id);
+    assert!(other.action("join", accept.clone(), vec![]).is_err());
+    let second = b.action(
+        "issue",
+        json!({"pid":"p2","member":"m2","ip":"127.0.0.1"}),
+        vec![],
+    )?;
+    other.action("join", second, vec![])?;
+    let theirs = other.action("tasks", payload.clone(), vec![])?;
+    assert_eq!(
+        theirs["stats"],
+        json!({"projects":1,"episodes":99,"tasks":1,"completed":1})
+    );
+    assert!(!theirs.to_string().contains("长河"));
     let list = a.action("tasks", payload.clone(), vec![])?;
+    assert_eq!(
+        list["stats"],
+        json!({"projects":1,"episodes":8,"tasks":1,"completed":0})
+    );
+    assert!(!list.to_string().contains("另一部作品"));
+    assert!(!list.to_string().contains("未加入的项目"));
+    assert!(!list.to_string().contains("原稿"));
+    assert!(a
+        .action(
+            "report",
+            json!({"id":id,"rev":list["rev"],"task":"t4","notes":"不能写","done":true}),
+            vec![]
+        )
+        .is_err());
+    assert!(a.action("list", payload.clone(), vec![]).is_ok());
+    assert!(other.action("list", payload.clone(), vec![]).is_err());
     assert_eq!(list["rows"].as_array().unwrap().len(), 1);
     assert!(!list.to_string().contains("未授权"));
     let mut report = json!({"id":id,"rev":list["rev"],"task":"t2","notes":"完成布景","done":true});
@@ -174,6 +235,24 @@ fn loopback_share_transfer_and_scoped_tasks() -> Result<()> {
     a.action("report", report.clone(), vec![])?;
     assert!(a.action("report", report, vec![]).is_err());
     assert_eq!(store.load()?.db["tasks"][0]["notes"], "完成布景");
+    assert_eq!(
+        other.action("tasks", payload.clone(), vec![])?["rev"],
+        theirs["rev"]
+    );
+    assert_eq!(
+        a.action("tasks", payload.clone(), vec![])?["stats"]["completed"],
+        1
+    );
+    let passes = b.action("invites", json!({"pid":"p1"}), vec![])?;
+    b.action("revoke", json!({"pid":"p1","key":passes[0]["key"]}), vec![])?;
+    assert!(a.action("join", accept, vec![]).is_err());
+    assert_eq!(
+        other.action("tasks", payload.clone(), vec![])?["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     c.access = 1;
     c.member.clear();
     b.config.lock().unwrap().save(c)?;

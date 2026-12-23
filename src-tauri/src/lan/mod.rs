@@ -13,9 +13,10 @@ use wire::{Channel, Identity};
 pub mod client;
 mod config;
 mod files;
+mod invite;
 mod tray;
 mod wire;
-pub use tray::{close, setup};
+pub use tray::{close, reveal, setup};
 const PORT: u16 = 46271;
 const TTL: u64 = 14;
 struct Seen {
@@ -29,6 +30,7 @@ pub struct Lan {
     home: PathBuf,
     key: Identity,
     config: Mutex<Settings>,
+    access: Mutex<invite::Access>,
     store: Arc<Mutex<Store>>,
     peers: Mutex<HashMap<String, Seen>>,
     epoch: AtomicUsize,
@@ -70,6 +72,7 @@ impl Lan {
             #[cfg(test)]
             test_port: AtomicUsize::new(PORT as usize),
             key: Identity::load(&home)?,
+            access: Mutex::new(invite::Access::open(&home)?),
             home,
             store,
             config: Mutex::new(config),
@@ -117,6 +120,7 @@ impl Lan {
         Ok(())
     }
     fn status(&self) -> Value {
+        let access = self.access.lock().unwrap();
         let config = self.config.lock().unwrap();
         let seen = self.peers.lock().unwrap();
         let mut peers = vec![];
@@ -133,7 +137,7 @@ impl Lan {
             }
             peers.push(json!({"id":id,"name":found.map(|v|v.name.as_str()),"ip":found.map(|v|v.ip),"grant":row}));
         }
-        json!({"id":self.key.id,"name":config.name,"online":config.online,"ips":interfaces().into_iter().map(|v|v.0).collect::<Vec<_>>(),
+        json!({"pending":access.pending,"hosts":access.hosts.values().collect::<Vec<_>>(),"id":self.key.id,"name":config.name,"online":config.online,"ips":interfaces().into_iter().map(|v|v.0).collect::<Vec<_>>(),
         "peers":peers,"events":*self.events.lock().unwrap(),"progress":*self.progress.lock().unwrap(),"changes":self.changes.load(SeqCst)})
     }
     fn profile(self: &Arc<Self>, name: &str, online: bool) -> Result<()> {
@@ -222,7 +226,6 @@ impl Lan {
             .get(peer)
             .context("请让对方先在设备列表中为本机授权")?;
         match op {
-            "tasks" | "report" => ensure!(!row.member.is_empty(), "请让对方关联分组成员"),
             "send" => ensure!(row.inbox, "对方未开启收件"),
             "list" | "get" => ensure!(row.access >= 1, "对方未开放共享目录"),
             "put" | "mkdir" | "rename" | "trash" => ensure!(row.access == 2, "需要共享读写权限"),
@@ -240,15 +243,19 @@ impl Lan {
         );
         if op == "hello" {
             self.remember(ip, &peer, text(&req, "sender")?)?;
+            let has = self.access.lock().unwrap().has(&peer);
             let cfg = self.config.lock().unwrap();
             let grant = cfg.contacts.get(&peer);
             return ch.send(json!({"name":cfg.name,"access":grant.map_or(0,|c|c.access),
-             "inbox":grant.is_some_and(|c|c.inbox),"tasks":grant.is_some_and(|c|!c.member.is_empty())}));
+             "inbox":grant.is_some_and(|c|c.inbox),"tasks":has}));
+        }
+        if op == "join" {
+            return ch.send(self.redeem(&peer, ip, &req)?);
+        }
+        if matches!(op, "tasks" | "report") {
+            return ch.send(self.board(&peer, &req, epoch)?);
         }
         let grant = self.allow(&peer, op, epoch)?;
-        if matches!(op, "tasks" | "report") {
-            return ch.send(self.tasks(&grant, &req, epoch)?);
-        }
         let dir = if op == "send" {
             let d = files::base(&self.home, files::INBOX)?;
             let folder = &peer[..16];
@@ -294,80 +301,6 @@ impl Lan {
         };
         self.event(format!("{who} · {verb} · {}", text(&req, "name")?));
         ch.send(json!({"ok":true}))
-    }
-    fn tasks(&self, grant: &Contact, req: &Value, epoch: usize) -> Result<Value> {
-        let mut store = self.store.lock().unwrap();
-        let mut db = store.load()?.db;
-        let member = db["members"]
-            .as_array()
-            .and_then(|m| m.iter().find(|v| v["id"] == grant.member))
-            .context("关联成员已失效，请联系工作室重新关联")?
-            .clone();
-        let visible = |t: &&Value| {
-            t["group"] == member["group"]
-                && (t["assignee"] == grant.member
-                    || t["helpers"]
-                        .as_array()
-                        .is_some_and(|a| a.contains(&member["id"])))
-        };
-        let tasks = db["tasks"].as_array().context("任务数据不可用")?;
-        if req["op"] == "report" {
-            ensure!(req["rev"] == db["rev"], "任务已变化，请刷新后重试");
-            let pos = tasks
-                .iter()
-                .position(|t| visible(&t) && t["id"] == req["task"])
-                .context("只能更新分给自己的任务")?;
-            let project = db["projects"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|p| p["id"] == tasks[pos]["pid"])
-                .context("项目不存在")?;
-            ensure!(project["stage"] == "active", "仅制作中项目允许回报进度");
-            ensure!(
-                req["done"].is_boolean() && text(req, "notes")?.chars().count() <= 2000,
-                "请检查进度和备注"
-            );
-            let label = format!(
-                "局域网 · {} · {} · {} · {}",
-                text(&member, "name")?,
-                text(project, "title")?,
-                text(&tasks[pos], "day")?,
-                if req["done"] == true {
-                    "完成"
-                } else {
-                    "进行中"
-                }
-            );
-            db["tasks"][pos]["done"] = req["done"].clone();
-            db["tasks"][pos]["notes"] = req["notes"].clone();
-            let logs = db["logs"].as_array_mut().unwrap();
-            logs.insert(0,json!({"time":chrono::Local::now().format("%Y/%m/%d %H:%M:%S").to_string(),"text":label}));
-            logs.truncate(1500);
-            ensure!(
-                self.allow(&grant.id, "report", epoch)?.member == grant.member,
-                "关联已变更"
-            );
-            let pending = std::mem::take(&mut store.pending);
-            let saved = store.commit(db, None, None);
-            store.pending = pending;
-            let saved = saved?;
-            self.changes.fetch_add(1, SeqCst);
-            self.event(label);
-            return Ok(json!({"ok":true,"warning":saved["warning"]}));
-        }
-        let projects: HashMap<_, _> = db["projects"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| (p["id"].as_str(), p))
-            .collect();
-        let rows:Vec<_>=tasks.iter().filter(visible).filter_map(|t|{
-            let p=projects.get(&t["pid"].as_str())?;
-            if p["stage"]!="active"{return None}
-            Some(json!({"id":t["id"],"title":p["title"],"code":p["code"],"step":t["step"],"day":t["day"],"end":t["end"],"notes":t["notes"],"done":t["done"],"helper":t["assignee"]!=grant.member}))
-        }).collect();
-        Ok(json!({"member":member["name"],"rev":db["rev"],"rows":rows}))
     }
 }
 

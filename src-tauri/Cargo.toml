@@ -22,5 +22,7 @@ snow = "0.10"
 clipboard-rs = { version = "0.3.6", default-features = false }
 cap-std = "4"
 if-addrs = "0.16"
+tauri-plugin-deep-link = "2.6"
+tauri-plugin-single-instance = { version = "2.5", features = ["deep-link"] }
 [profile.release]
 strip = true

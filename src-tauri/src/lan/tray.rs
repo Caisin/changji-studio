@@ -6,7 +6,7 @@ use tauri::{
 };
 
 pub struct Service(pub Response<Arc<Lan>>, MenuItem<tauri::Wry>);
-fn reveal(app: &AppHandle) {
+pub fn reveal(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
@@ -49,6 +49,7 @@ pub fn setup(app: &mut tauri::App, home: PathBuf, store: Arc<Mutex<Store>>) -> R
     let quit = MenuItem::with_id(app, "exit", "退出场记统筹", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &toggle, &quit])?;
     if let Ok(net) = &network {
+        super::invite::listen(app.handle(), net);
         let (name, resume) = {
             let mut cfg = net.config.lock().unwrap();
             let old = cfg.online;

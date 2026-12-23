@@ -25,6 +25,9 @@
       "capabilities": [{ "identifier": "main", "windows": ["main"], "permissions": ["core:default"] }]
     }
   },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["changji"] } }
+  },
   "bundle": {
     "active": true,
     "targets": ["app"],

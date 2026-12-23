@@ -108,7 +108,7 @@ import {
 import { identify, projectCode } from './model'
 import type { Preview } from './interchange'
 import './style.css'
-import { LanPage, useLan } from './Lan'
+import { LanPage, useLan, ProjectInvite, MemberHome } from './Lan'
 
 const pages = {
   lan: '局域网协作',
@@ -417,8 +417,19 @@ function App() {
     })
   }
   const lan = useLan()
+  const [memberMode, enterMember] = useState(
+    () => native && localStorage.getItem('joined-mode') === 'on',
+  )
+  function switchMode(joined: boolean) {
+    enterMember(joined)
+    localStorage.setItem('joined-mode', joined ? 'on' : 'off')
+    setMenu('')
+  }
+  useEffect(() => {
+    if (lan.status?.pending) switchMode(true)
+  }, [lan.status?.pending])
   const lanPage = useRef(false)
-  lanPage.current = page === 'lan'
+  lanPage.current = page === 'lan' || memberMode
   const synced = useRef(0)
   useEffect(() => {
     const changes = lan.status?.changes
@@ -473,7 +484,7 @@ function App() {
     }
   }, [])
   useEffect(() => {
-    if (!ready || !native || !watch || example || editor) return
+    if (!ready || !native || !watch || example || editor || memberMode) return
     let last = '',
       consumed = '',
       stopped = false,
@@ -502,7 +513,7 @@ function App() {
       stopped = true
       window.clearInterval(id)
     }
-  }, [ready, watch, example, root, editor])
+  }, [ready, watch, example, root, editor, memberMode])
   const all = db.projects
   const inStage = (s: Stage) => all.filter((p) => p.stage === s)
   const active = inStage('active').sort((a, b) => a.start.localeCompare(b.start)),
@@ -2081,6 +2092,9 @@ function App() {
             <Chip p={p} />
           </div>
         )}
+        {!e.isNew && !example && p.stage !== 'discard' && (
+          <ProjectInvite pid={p.id} db={db} lan={lan} toast={toast} />
+        )}
         <div className="formgrid">
           {field('剧目名称', 'title', 'text', true)}
           {field('编号', 'code')}
@@ -2267,6 +2281,17 @@ function App() {
     )
   }
 
+  if (memberMode)
+    return (
+      <>
+        <MemberHome lan={lan} toast={toast} exit={() => switchMode(false)} />
+        {note && (
+          <div role="status" className="toast" onClick={() => notify('')}>
+            {note}
+          </div>
+        )}
+      </>
+    )
   if (error)
     return (
       <div className="empty failed-load">
@@ -2334,6 +2359,12 @@ function App() {
           {nav('a')}
           {nav('e')}
           {nav('lan')}
+          {native && (
+            <button className="nav" title="我加入的项目" onClick={() => switchMode(true)}>
+              <UserRoundPlus />
+              {!fold && '我加入的项目'}
+            </button>
+          )}
           <label>交付管理</label>
           {nav('film')}
           {nav('done')}

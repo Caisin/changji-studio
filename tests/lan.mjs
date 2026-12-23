@@ -16,7 +16,7 @@ try {
     window.isTauri = true
     localStorage.setItem('mode', 'real')
     const peer = { id: '451509ca1210ad8b'.repeat(4), name: '夏雨的 Mac', ip: '192.168.1.55' }
-    const status = {
+    const status = (window.deviceStatus = {
       name: '制作工作室',
       id: 'cc892010f406ae19'.repeat(4),
       ips: ['192.168.1.21'],
@@ -24,14 +24,33 @@ try {
       online: false,
       events: [],
       changes: 0,
-    }
+    })
     const calls = (window.calls = [])
     const db = {
       version: 1,
       rev: 1,
       groups: [{ id: 'a0', name: '资产一组', aliases: [] }],
       members: [{ id: 'm1', name: '夏雨', group: 'a0' }],
-      projects: [],
+      projects: [
+        {
+          id: 'local',
+          code: 'AIGC-111',
+          title: '我的本机项目',
+          stage: 'pool',
+          start: '2026-02-01',
+          original: '2026-02-01',
+          dir: '',
+          episodes: 40,
+          files: [],
+          chief: '',
+          writer: '',
+          notes: '',
+          art: 0,
+          film: '',
+          locked: false,
+          schedule: '2026-02-01',
+        },
+      ],
       tasks: [],
       marks: {},
       actual: {},
@@ -51,6 +70,18 @@ try {
           case 'profile':
             Object.assign(status, payload, { peers: payload.online ? [peer] : [] })
             return null
+          case 'issue':
+            return {
+              link: 'changji://join/' + peer.id + '/' + peer.ip + '/' + 'b'.repeat(32),
+              copied: true,
+            }
+          case 'invites':
+            return []
+          case 'join':
+            status.hosts = [peer]
+            status.pending = null
+            return { id: peer.id, title: '烟雨长河' }
+          case 'resume':
           case 'hello':
             return { name: peer.name, inbox: true, access: 2, tasks: true }
           case 'grant':
@@ -68,8 +99,28 @@ try {
           case 'tasks':
             return {
               rev: 4,
-              member: '夏雨',
-              rows: [{ id: 't1', title: '烟雨长河', day: '2026-02-09', notes: '确认分镜', done: false }],
+              stats: { projects: 1, episodes: 8, completed: 0, tasks: 1 },
+              projects: [
+                {
+                  id: 'remote',
+                  title: '烟雨长河',
+                  code: 'AIGC-321',
+                  episodes: 8,
+                  stage: 'active',
+                  start: '2026-02-01',
+                },
+              ],
+              rows: [
+                {
+                  id: 't1',
+                  name: '夏雨',
+                  pid: 'remote',
+                  title: '烟雨长河',
+                  day: '2026-02-09',
+                  notes: '确认分镜',
+                  done: false,
+                },
+              ],
             }
           default:
             return { count: 1 }
@@ -118,6 +169,36 @@ try {
   assert.equal(calls.find((c) => c.op === 'report').payload.done, true)
   assert.equal(calls.find((c) => c.op === 'report').payload.rev, 4)
   assert.ok(calls.some((c) => c.op === 'send'))
+  await p.setViewportSize({ width: 1260, height: 870 })
+  await p.locator('.nav').filter({ hasText: '剧本池' }).click()
+  await p.getByText('我的本机项目', { exact: true }).first().click()
+  await click('邀请成员')
+  await p.getByLabel('邀请成员身份').selectOption('m1')
+  await click('复制分享链接')
+  const link = await p.getByLabel('项目分享链接').inputValue()
+  assert.match(link, /^changji:\/\/join\//)
+  await p.screenshot({ path: '.evidence/lan-invite.png' })
+  await click('取消')
+  await p.evaluate((link) => (window.deviceStatus.pending = link), link)
+  await click('确认加入')
+  await p.locator('.memberStats').waitFor()
+  assert.deepEqual(await p.locator('.memberStats b').allTextContents(), ['1', '8', '1', '0'])
+  assert.equal(await p.getByText('我的本机项目').count(), 0)
+  assert.equal(await p.getByText('工作室设置').count(), 0)
+  assert.equal(await p.getByText('备注与授权').count(), 0)
+  assert.equal(await p.locator('.sharedProject').count(), 1)
+  assert.ok(
+    await p.evaluate(() =>
+      window.calls.some(
+        (c) => c.op === 'issue' && c.payload.member === 'm1' && c.payload.pid === 'local',
+      ),
+    ),
+  )
+  await p.screenshot({ path: '.evidence/lan-member.png' })
+  await click('返回本机工作室')
+  await p.getByText('我的本机项目', { exact: true }).first().waitFor()
+  await click('我加入的项目')
+  await p.locator('.memberStats').waitFor()
   assert.deepEqual(errors, [])
   console.log('局域网界面通过：上线、备注授权与撤销、关联、互传、目录、复制粘贴、拖放、回报及窄屏')
 } catch (e) {

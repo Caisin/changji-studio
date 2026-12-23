@@ -311,3 +311,69 @@
     max-width: 100%;
   }
 }
+.projectInvite {
+  border: 1px solid #e5e0fe;
+  background: #f9f8ff;
+  border-radius: 11px;
+  padding: 12px 15px;
+  display: grid;
+  gap: 11px;
+  font-size: 13px;
+}
+.projectInvite select {
+  max-width: 100%;
+  flex: 1;
+}
+.projectInvite .inviteLink {
+  width: 100%;
+  font-family: monospace;
+}
+.passRow {
+  border-top: 1px solid #e5e0fe;
+  padding-top: 9px;
+}
+.memberHome {
+  height: 100vh;
+  overflow: auto;
+  background: var(--bg);
+}
+.memberWrap {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 36px;
+}
+.memberWrap .card > p {
+  margin-top: 10px;
+}
+.memberWrap .joinInput {
+  flex: 1;
+  min-width: 240px;
+}
+.memberStats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin-top: 15px;
+  margin-bottom: 14px;
+}
+.memberStats > div {
+  display: grid;
+  padding: 15px;
+  gap: 6px;
+  background: #f6f6fc;
+  border-radius: 12px;
+}
+.memberStats > div:first-child {
+  background: var(--tint);
+  color: var(--purple);
+}
+.memberStats b {
+  font-size: 25px;
+}
+.sharedProject {
+  border-bottom: 1px solid var(--line);
+  padding: 12px 2px;
+}
+.memberJobs {
+  padding-top: 22px;
+}

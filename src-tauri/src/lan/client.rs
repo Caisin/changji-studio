@@ -139,6 +139,39 @@ impl Lan {
         let id = v["id"].as_str().unwrap_or("");
         match op {
             "status" => return Ok(self.status()),
+            "issue" | "invites" | "revoke" => return self.invite_action(op, &v),
+            "dismiss" => self.access.lock().unwrap().pending = None,
+            "join" => {
+                let (host, ip, token) = invite::parse(text(&v, "link")?)?;
+                ensure!(host != self.key.id, "不能加入自己创建的项目");
+                let name = self.config.lock().unwrap().name.clone();
+                if !self.online() {
+                    self.profile(&name, true)?;
+                }
+                let ip = self.address(host).unwrap_or(ip);
+                let mut ch = self.connect(ip, Some(host))?;
+                ch.send(json!({"op":"join","sender":name,"token":token}))?;
+                let mut result = ch.recv()?;
+                let host_name = short(text(&result, "name")?)?;
+                self.remember(ip, host, &host_name)?;
+                let mut access = self.access.lock().unwrap();
+                access.remember_host(host, ip, &host_name)?;
+                access.pending = None;
+                result["id"] = json!(host);
+                return Ok(result);
+            }
+            "resume" => {
+                let ip = self
+                    .access
+                    .lock()
+                    .unwrap()
+                    .hosts
+                    .get(id)
+                    .context("项目创建人不存在")?
+                    .ip
+                    .parse::<Ipv4Addr>()?;
+                return self.hello(self.address(id).unwrap_or(ip), Some(id));
+            }
             "profile" => self.profile(text(&v, "name")?, v["online"] == true)?,
             "probe" => return self.hello(text(&v, "ip")?.trim().parse()?, None),
             "hello" => return self.hello(self.address(id)?, Some(id)),
@@ -166,6 +199,9 @@ impl Lan {
                             .is_some_and(|m| m.iter().any(|x| x["id"] == row.member)),
                         "请关联正式工作室中存在的成员"
                     );
+                }
+                if v["revokeAll"] == true {
+                    self.access.lock().unwrap().revoke_device(id)?;
                 }
                 self.config.lock().unwrap().save(row)?;
             }
@@ -272,7 +308,7 @@ pub async fn network(app: tauri::AppHandle, op: String, payload: Value) -> Respo
         return Ok(Value::Null);
     };
     let paths = chosen.iter().map(|f| f.path().to_owned()).collect();
-    let profile = op == "profile";
+    let profile = matches!(op.as_str(), "profile" | "join");
     let result =
         tauri::async_runtime::spawn_blocking(move || net.action(&op, payload, paths).map_err(msg))
             .await
