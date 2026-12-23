@@ -405,7 +405,7 @@ export function demo(): DB {
       title,
       stage,
       id: 'demo' + i,
-      code: 'AIGC-' + (1068 - i),
+      code: 'AIGC' + (1068 - i),
       episodes: [80, 60, 72, 48, 65, 36][i % 6],
       chief: ['孟晴', '徐云', '夏雨'][i % 3],
       writer: ['温言', '黎明', '安禾', '程一'][i % 4],
@@ -445,21 +445,24 @@ export function demo(): DB {
   }
   return d
 }
+const fileCode = /(?:(?:海外|国内)[\s_－—-]*)?AIGC[\s_－—-]*\d{3,6}(?!\d)/i
 export const projectCode = (raw: string) =>
   raw
     .trim()
     .toUpperCase()
-    .replace(/^AIGC[ _-]*(\d+)$/, 'AIGC-$1')
+    .replace(/^(?:(海外|国内)[\s_－—-]*)?AIGC[\s_－—-]*(\d+)$/, '$1AIGC$2')
 export function identify(name: string, db: DB, now = today()) {
   const base = name.replace(/\.[^.]+$/, '')
-  const code = base.match(/AIGC[\s_-]*(\d{3,6})/i)?.[1] || base.match(/(?:编号|^#)[:：\s-]*(\d+)/)?.[1]
+  const metadata = base.replace(/《[^》]*》/g, ' ')
+  const mark = metadata.match(fileCode)?.[0]
+  const number = metadata.match(/(?:编号|^#)[:：\s-]*(\d+)/)?.[1]
+  const code = mark ? projectCode(mark) : number ? 'AIGC' + number : ''
+  const rest = metadata.replace(fileCode, ' ')
   const direct = groups(db, 'd')
     .flatMap((g) => [g.name, ...g.aliases].map((n) => ({ n, id: g.id })))
-    .filter((x) => x.n && base.replace(/《[^》]*》/g, '').includes(x.n))
+    .filter((x) => x.n && rest.includes(x.n))
     .sort((a, b) => b.n.length - a.n.length)
-  const when = base
-    .replace(/AIGC[\s_-]*\d+/gi, '')
-    .match(/(?:^|[^\d])(?:(20\d\d)[年月.\/-]?)?(\d{1,2})[月.\/-](\d{1,2})(?!\d)/)
+  const when = rest.match(/(?:^|[^\d])(?:(20\d\d)[年月.\/-]?)?(\d{1,2})[月.\/-](\d{1,2})(?!\d)/)
   let day = ''
   if (when) {
     let y = +(when[1] || now.slice(0, 4))
@@ -467,13 +470,16 @@ export function identify(name: string, db: DB, now = today()) {
     if (!when[1] && diff(y + md, now) > 180) y--
     if (iso(date(y + md)) === y + md) day = y + md
   }
-  const fields = base.replace(/《[^》]+》/g, ' ').replace(/(主编|编剧|导演|翻译|团队|全\d+集)/g, ' $1')
+  const fields = rest.replace(/(主编|编剧|导演|翻译|团队|全\d+集)/g, ' $1')
   const title =
     base.match(/《(.+?)》/)?.[1] ||
-    base.replace(/AIGC[\s_-]*\d+|翻译版?|译本|(?:全|共)?\d+集/gi, '').replace(/^[-_ ]+|[-_ ]+$/g, '') ||
+    base
+      .replace(fileCode, '')
+      .replace(/翻译版?|译本|(?:全|共)?\d+集/gi, '')
+      .replace(/^[-_ ]+|[-_ ]+$/g, '') ||
     base
   return {
-    code: code ? 'AIGC-' + code : '',
+    code,
     title,
     episodes: +(base.match(/(\d{1,4})\s*集/)?.[1] || 0),
     dir: direct[0]?.id || '',
@@ -559,7 +565,7 @@ export function csv(db: DB) {
       '文件',
     ],
     ...db.projects.map((p) => [
-      p.code,
+      projectCode(p.code),
       p.title,
       p.episodes,
       stages[p.stage],

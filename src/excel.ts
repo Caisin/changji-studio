@@ -2,6 +2,7 @@
 import ExcelJS from 'exceljs'
 import {
   type DB,
+  projectCode,
   groupName,
   ownerName,
   stages,
@@ -128,7 +129,7 @@ export async function excelBytes(db: DB) {
     ],
     [18, 28, 10, 13, 18, 30, 30, 18, 18, 16, 16, 16, 16, 16, 42, 46, 40, 18, 14],
     db.projects.map((p) => [
-      p.code,
+      projectCode(p.code),
       p.title,
       p.episodes,
       stages[p.stage],
@@ -179,7 +180,7 @@ export async function excelBytes(db: DB) {
       .map((t) => {
         const p = projects.get(t.pid)!
         return [
-          p.code,
+          projectCode(p.code),
           p.title,
           department(t.group),
           groupName(db, t.group),

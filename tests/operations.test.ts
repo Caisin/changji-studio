@@ -148,3 +148,17 @@ test('旧版无连字符的 AIGC 编号与剧本导入匹配，不重复建项',
   assert.equal(db.projects.length, 1)
   assert.equal(db.projects[0].files.length, 1)
 })
+
+test('Excel 导出回读时保留地区前缀和前导零，旧式分隔符不影响匹配', async () => {
+  const db = empty()
+  for (const code of ['海外AIGC-001', '国内AIGC_001', 'AIGC 001'])
+    db.projects.push({ ...blank(), title: '江月', code })
+  const file = new File([await excelBytes(db)], '清单.xlsx')
+  const result = await readLedger(empty(), file)
+  assert.deepEqual(result.db.projects.map((p) => p.code).sort(), [
+    'AIGC001',
+    '国内AIGC001',
+    '海外AIGC001',
+  ])
+  assert.equal((await readLedger(db, file)).db.projects.length, 3)
+})

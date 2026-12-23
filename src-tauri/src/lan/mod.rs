@@ -14,6 +14,7 @@ pub mod client;
 mod config;
 mod files;
 mod invite;
+mod sharing;
 mod tray;
 mod wire;
 pub use tray::{close, reveal, setup};
@@ -31,6 +32,7 @@ pub struct Lan {
     key: Identity,
     config: Mutex<Settings>,
     access: Mutex<invite::Access>,
+    sharing: Mutex<sharing::Sharing>,
     store: Arc<Mutex<Store>>,
     peers: Mutex<HashMap<String, Seen>>,
     epoch: AtomicUsize,
@@ -80,6 +82,7 @@ impl Lan {
             test_port: AtomicUsize::new(PORT as usize),
             key: Identity::load(&home)?,
             access: Mutex::new(invite::Access::open(&home)?),
+            sharing: Mutex::new(sharing::Sharing::open(&home)?),
             home,
             store,
             config: Mutex::new(config),
@@ -260,21 +263,6 @@ impl Lan {
             thread::sleep(Duration::from_millis(45));
         }
     }
-    fn allow(&self, peer: &str, op: &str, epoch: usize) -> Result<Contact> {
-        let cfg = self.config.lock().unwrap();
-        ensure!(cfg.online && self.epoch.load(SeqCst) == epoch, "设备已下线");
-        let row = cfg
-            .contacts
-            .get(peer)
-            .context("请让对方先在设备列表中为本机授权")?;
-        match op {
-            "send" => ensure!(row.inbox, "对方未开启收件"),
-            "list" | "get" => ensure!(row.access >= 1, "对方未开放共享目录"),
-            "put" | "mkdir" | "rename" | "trash" => ensure!(row.access == 2, "需要共享读写权限"),
-            _ => bail!("不支持此操作"),
-        }
-        Ok(row.clone())
-    }
     fn serve(&self, ch: &mut Channel, ip: Ipv4Addr, epoch: usize) -> Result<()> {
         let req = ch.recv()?;
         let peer = ch.peer.clone();
@@ -287,10 +275,20 @@ impl Lan {
             self.remember(ip, &peer, text(&req, "sender")?)?;
             let access = self.access.lock().unwrap();
             let cfg = self.config.lock().unwrap();
-            let grant = cfg.contacts.get(&peer);
-            let has = access.has(&peer, grant.map(|g| g.member.as_str()).unwrap_or(""));
-            return ch.send(json!({"name":cfg.name,"access":grant.map_or(0,|c|c.access),
-             "inbox":grant.is_some_and(|c|c.inbox),"tasks":has}));
+            let grant = cfg.contacts.get(&peer).cloned();
+            let has = access.has(
+                &peer,
+                grant.as_ref().map(|g| g.member.as_str()).unwrap_or(""),
+            );
+            let name = cfg.name.clone();
+            drop(cfg);
+            drop(access);
+            let inbox = grant.as_ref().is_some_and(|c| c.inbox);
+            let level = match grant {
+                Some(c) => self.viewer(c)?.root(),
+                None => 0,
+            };
+            return ch.send(json!({"name":name,"access":level,"inbox":inbox,"tasks":has}));
         }
         if op == "join" {
             return ch.send(self.redeem(&peer, ip, &req)?);
@@ -298,7 +296,14 @@ impl Lan {
         if matches!(op, "tasks" | "report") {
             return ch.send(self.board(&peer, &req, epoch)?);
         }
-        let grant = self.allow(&peer, op, epoch)?;
+        let path: Vec<String> = if op == "send" {
+            vec![]
+        } else {
+            serde_json::from_value(req["path"].clone())?
+        };
+        let guard = self.file_lock.lock().unwrap();
+        let view = self.authorize(&peer, epoch, op, &path, &req)?;
+        let grant = &view.contact;
         let dir = if op == "send" {
             let d = files::base(&self.home, files::INBOX)?;
             let folder = &peer[..16];
@@ -307,14 +312,32 @@ impl Lan {
             }
             files::walk(d, &[folder.into()])?
         } else {
-            let path: Vec<String> = serde_json::from_value(req["path"].clone())?;
-            files::walk(files::base(&self.home, files::SHARE)?, &path)?
+            let root = files::base(&self.home, files::SHARE)?;
+            if let Some(top) = path.first() {
+                sharing::exact_entry(&root, top)?;
+            } else if matches!(op, "get" | "rename" | "trash") {
+                sharing::exact_entry(&root, text(&req, "name")?)?;
+            }
+            files::walk(root, &path)?
         };
-        let check = |_: u64| self.allow(&peer, op, epoch).map(|_| ());
+        let mut last = Instant::now();
+        let check = |done: u64| {
+            self.check_live(&view, epoch)?;
+            if last.elapsed() >= Duration::from_millis(500) || req["size"].as_u64() == Some(done) {
+                self.authorize(&peer, epoch, op, &path, &req)?;
+                last = Instant::now();
+            }
+            Ok(())
+        };
         match op {
-            "list" => return ch.send(files::list(&dir)?),
+            "list" => {
+                let result = view.listing(files::list(&dir)?, &path);
+                drop(guard);
+                return ch.send(result);
+            }
             "get" => {
                 let (file, len) = files::get(&dir, text(&req, "name")?)?;
+                drop(guard);
                 ch.send(json!({"size":len}))?;
                 return files::send(file, ch, len, check);
             }
@@ -322,12 +345,13 @@ impl Lan {
                 let name = files::name(text(&req, "name")?)?;
                 let len = req["size"].as_u64().context("文件大小无效")?;
                 ensure!(!dir.try_exists(name)?, "已有同名文件，未覆盖");
+                drop(guard);
                 ch.send(json!({"ready":true}))?;
                 files::receive(&dir, name, ch, len, check)?;
             }
             _ => {
-                let _guard = self.file_lock.lock().unwrap();
                 files::change(&self.home, &dir, op, &req)?;
+                drop(guard);
             }
         }
         let who = if grant.alias.is_empty() {

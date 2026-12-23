@@ -26,6 +26,13 @@ try {
       changes: 0,
     })
     const calls = (window.calls = [])
+    const localShares = {
+      rows: [
+        { name: '海报素材', folder: true },
+        { name: '剧本清单.xlsx', folder: false, size: 12880 },
+      ],
+      rules: {},
+    }
     let roster = []
     const db = {
       version: 1,
@@ -78,6 +85,12 @@ try {
             if (!status.online) throw Error('请先上线')
             status.peers = [peer]
             return null
+          case 'my_shares':
+            return structuredClone(localShares)
+          case 'share_rule':
+            if (payload.rule) localShares.rules[payload.name] = payload.rule
+            else delete localShares.rules[payload.name]
+            return structuredClone(localShares)
           case 'issue':
             return {
               link: 'changji://join/' + peer.id + '/' + peer.ip + '/' + 'b'.repeat(32),
@@ -94,11 +107,19 @@ try {
             return { id: peer.id, title: '烟雨长河' }
           case 'resume':
           case 'hello':
+            if (payload.id === 'e'.repeat(64)) return { name: '录音室工作站', access: 1 }
+            if (payload.id === 'f'.repeat(64)) return { name: '未开放工作站', access: 0 }
             return { name: peer.name, inbox: true, access: 2, tasks: true }
           case 'grant':
             peer.grant = payload
             return null
           case 'list':
+            if (payload.id === 'f'.repeat(64)) throw Error('不可访问')
+            if (payload.id === 'e'.repeat(64))
+              return {
+                access: 1,
+                rows: [{ name: '配音.wav', folder: false, size: 21000000, time: 1772980012 }],
+              }
             return {
               rows: payload.path.length
                 ? [{ name: '场景参考.png', folder: false, size: 3000000, time: 1772980012 }]
@@ -193,7 +214,60 @@ try {
   await search.fill('备用电脑')
   assert.equal(await people.count(), 1)
   await search.fill('')
+  await p.evaluate(() => {
+    const peers = window.deviceStatus.peers
+    peers[2].grant = { member: 'm2', id: peers[2].id, access: 1, alias: '录音室工作站' }
+    peers.push({ id: 'f'.repeat(64), ip: '192.168.1.83', name: '未开放工作站' })
+  })
+  await click('共享文件')
+  await p.getByText('配音.wav', { exact: true }).waitFor()
+  await p.getByText('分镜表.xlsx', { exact: true }).waitFor()
+  await p.getByText('未向本机开放', { exact: true }).waitFor()
+  assert.ok(
+    !(await p.evaluate(() =>
+      window.calls.some((c) => c.op === 'list' && c.payload.id === 'f'.repeat(64)),
+    )),
+  )
+  await p.setViewportSize({ width: 1230, height: 1110 })
+  await p.locator('.scroll').evaluate((el) => (el.scrollTop = 0))
+  await p.screenshot({ path: '.evidence/lan-all-shares.png', fullPage: true })
+  await p.getByLabel('搜索共享文件').fill('配音')
+  assert.equal(await p.locator('.sharedGroup').count(), 1)
+  await click('进入目录')
+  await p.getByText('配音.wav', { exact: true }).waitFor()
+  assert.equal(await p.getByRole('button', { name: '上传' }).count(), 0)
+  await click('返回全部共享文件')
+  await click('场景设计')
+  await p.getByText('场景参考.png', { exact: true }).waitFor()
+  await p.getByRole('button', { name: '上传' }).waitFor()
+  await click('共享权限')
+  await p.getByLabel('默认权限', { exact: true }).selectOption('1')
+  await p.getByLabel('夏雨的共享权限').selectOption('2')
+  await click('保存共享权限')
+  await p.locator('.ruleList button').first().filter({ hasText: '指定 1 人' }).waitFor()
+  await p.locator('.ruleList button').filter({ hasText: '海报素材' }).click()
+  await p.getByLabel('默认权限', { exact: true }).selectOption('0')
+  await p.getByLabel('林清的共享权限').selectOption('2')
+  await click('保存共享权限')
+  await p
+    .locator('.ruleList button')
+    .filter({ hasText: '海报素材' })
+    .filter({ hasText: '指定 1 人' })
+    .waitFor()
+  assert.deepEqual(
+    await p.evaluate(() => window.calls.filter((c) => c.op === 'share_rule').map((c) => c.payload)),
+    [
+      { name: '', rule: { access: 1, members: { m1: 2 } } },
+      { name: '海报素材', rule: { access: 0, members: { m2: 2 } } },
+    ],
+  )
+  await p.getByText('已保存共享权限').first().waitFor({ state: 'hidden' })
+  await p.screenshot({ path: '.evidence/lan-permissions.png', fullPage: true })
+  await p.setViewportSize({ width: 1000, height: 680 })
+  assert.equal(await p.locator('.scroll').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), true)
+  await p.setViewportSize({ width: 1230, height: 840 })
   await p.evaluate(() => window.deviceStatus.peers.splice(1))
+  await click('成员与设备')
   await p.locator('.lanSwitcher').waitFor({ state: 'hidden' })
   await click('发送文件')
   await click('对方的共享')
@@ -254,13 +328,19 @@ try {
     ),
   )
   await p.screenshot({ path: '.evidence/lan-member.png' })
+  assert.match(await p.locator('.sharedProject').innerText(), /AIGC321/)
+  await click('共享文件')
+  await p.getByText('分镜表.xlsx', { exact: true }).waitFor()
+  assert.equal(await p.getByText('我的共享', { exact: true }).count(), 0)
+  await click('返回项目')
+  await p.locator('.memberStats').waitFor()
   await click('返回本机工作室')
   await p.getByText('我的本机项目', { exact: true }).first().waitFor()
   await click('我加入的项目')
   await p.locator('.memberStats').waitFor()
   assert.deepEqual(errors, [])
   console.log(
-    '局域网界面通过：在线离线名单、手动发现、搜索、设备切换、多人邀请、批量直接添加、个人统计、上线、备注授权与撤销、关联、互传、目录、复制粘贴、拖放、回报及窄屏',
+    '局域网界面通过：多人文件汇总、只读与指定读写、目录权限、在线离线名单、手动发现、搜索、设备切换、多人邀请、批量直接添加、个人统计、上线、备注授权与撤销、关联、互传、目录、复制粘贴、拖放、回报及窄屏',
   )
 } catch (e) {
   console.error(errors)

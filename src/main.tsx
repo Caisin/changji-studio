@@ -980,7 +980,7 @@ function App() {
             </div>
             <div>
               <b>拖入剧本，或点击右侧导入</b>
-              <p>按 AIGC 编号合并原稿与翻译本，按导演名或别名自动分配。支持 PDF、Word、TXT 等。</p>
+              <p>按完整编号合并原稿与翻译本。海外AIGC001、国内AIGC001 和 AIGC001 分开建项。</p>
             </div>
             <button className="btn" onClick={() => importBatch()}>
               <Upload />

@@ -493,3 +493,137 @@
 .projectInvite .lanLine > input + .spacer {
   display: none;
 }
+.lanViews {
+  display: flex;
+  width: fit-content;
+  background: #ebedf5;
+  border-radius: 10px;
+  padding: 4px;
+  gap: 3px;
+}
+.lanViews button {
+  font-size: 13px;
+  font-weight: 550;
+  border-radius: 7px;
+  padding: 8px 20px;
+  color: #60697b;
+}
+.lanViews button[aria-pressed='true'] {
+  background: white;
+  color: var(--purple);
+  box-shadow: 0 1px 4px #29265314;
+}
+.shareBack {
+  margin-bottom: 16px;
+}
+.sharedIndex > p,
+.ruleEditor > p,
+.lanPad > .lanLine + p {
+  margin: 10px 0 14px;
+}
+.sharedIndex input,
+.ruleEditor input {
+  width: 200px;
+  font-size: 13px;
+}
+.sharedGroup {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.sharedGroup > .lanLine {
+  padding: 10px 14px;
+  font-size: 13px;
+  background: #f7f8fc;
+  overflow-wrap: anywhere;
+}
+.sharedGroup .lanFiles {
+  margin: 0 7px;
+}
+.sharedGroup .lanEntry:last-child {
+  border: 0;
+}
+.sharedGroup > p {
+  padding: 10px 14px;
+}
+.shareRules {
+  display: grid;
+  grid-template-columns: minmax(185px, 28%) minmax(0, 1fr);
+  gap: 22px;
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.ruleList {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 510px;
+  overflow: auto;
+  padding-right: 12px;
+  border-right: 1px solid var(--line);
+}
+.ruleList button {
+  justify-content: flex-start;
+  text-align: left;
+  font-size: 13px;
+  padding: 12px;
+  border-radius: 8px;
+  gap: 10px;
+}
+.ruleList svg {
+  flex-shrink: 0;
+  color: var(--purple);
+}
+.ruleList button[aria-pressed='true'],
+.ruleList button:hover {
+  background: var(--tint);
+  color: var(--purple);
+}
+.shareRules span,
+.ruleEditor h2 {
+  overflow-wrap: anywhere;
+}
+.shareRules small {
+  display: block;
+  margin-top: 4px;
+}
+.ruleEditor {
+  font-size: 13px;
+}
+.ruleEditor h2 {
+  margin-bottom: 12px;
+}
+.ruleEditor select {
+  font-size: 13px;
+  min-width: 126px;
+}
+.ruleEditor > label {
+  justify-content: space-between;
+}
+.memberRules {
+  margin: 10px 0;
+  border-block: 1px solid var(--line);
+  max-height: 250px;
+  overflow: auto;
+}
+.memberRules label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 4px;
+  font-size: 13px;
+}
+.memberRules label + label {
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 1050px) {
+  .shareRules {
+    gap: 13px;
+  }
+  .lanEntry small {
+    margin: 0 4px;
+  }
+}

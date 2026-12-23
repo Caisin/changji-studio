@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { type DB, type Source, empty } from './model'
+import { type DB, type Source, empty, projectCode } from './model'
 export const native = isTauri()
 export type View = { db: DB | null; root: string; missing: string[]; warning?: string }
 export type Batch = { files: Source[]; skipped: number }
@@ -44,5 +44,6 @@ export function validate(d: DB | null) {
     !d.actual
   )
     throw Error('数据格式无效')
+  for (const p of d.projects) if (p.code && /AIGC/i.test(p.code)) p.code = projectCode(p.code)
   return d
 }

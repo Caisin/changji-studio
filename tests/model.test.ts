@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   identify,
+  projectCode,
   empty,
   rename,
   importFiles,
@@ -21,7 +22,7 @@ test('文件命名、别名、跨年、误判与元数据', () => {
   assert.throws(() => rename(d, 'd1', '林澈'))
   const r = identify('AIGC_1234 林澈12.25接小满《回声》全60集-编剧陈雨-翻译版.docx', d, '2026-01-03')
   assert.deepEqual(r, {
-    code: 'AIGC-1234',
+    code: 'AIGC1234',
     title: '回声',
     dir: 'd0',
     date: '2025-12-25',
@@ -76,4 +77,31 @@ test('CSV 转义和公式前缀', () => {
   d.projects[0].notes = 'a,"b"'
   assert.ok(csv(d).includes("'=42"))
   assert.ok(csv(d).includes('"a,""b"""'))
+})
+
+test('海外、国内与普通编号保留前导零，同区合并、跨区隔离', () => {
+  const d = empty()
+  assert.equal(projectCode(' 海外_aigc-001 '), '海外AIGC001')
+  assert.equal(projectCode('国内 AIGC_001'), '国内AIGC001')
+  assert.equal(identify('国内AIGC-001_春江_全12集.pdf', d).title, '春江')
+  assert.equal(identify('编号：0123《春江》.pdf', d).code, 'AIGC0123')
+  assert.equal(identify('《海外AIGC001》.docx', d).code, '')
+  assert.equal(identify('海外AIGC1234567《春江》.txt', d).code, '')
+  const files = [
+    '海外AIGC001',
+    '国内AIGC001',
+    'AIGC-001',
+    '海外 AIGC_001',
+    '国内-AIGC-001',
+    'AIGC001',
+  ].map((n, i) => file(n + '_《春江》.docx', String(i)))
+  assert.deepEqual(importFiles(d, files), { count: 6, merged: 3, assigned: 0 })
+  assert.deepEqual(
+    d.projects.map((p) => [p.code, p.files.length]),
+    [
+      ['AIGC001', 2],
+      ['国内AIGC001', 2],
+      ['海外AIGC001', 2],
+    ],
+  )
 })

@@ -47,13 +47,15 @@ fn settings_survive_reopen_and_beacons_expire() -> Result<()> {
     a.peers.lock().unwrap().get_mut(&peer).unwrap().at -= Duration::from_secs(TTL + 1);
     assert!(a.status()["peers"][0]["ip"].is_null());
     assert_eq!(a.status()["peers"][0]["grant"]["member"], "m1");
-    let mut contact = a.allow(&peer, "list", 0)?;
-    assert!(a.allow(&peer, "put", 0).is_err());
+    let mut contact = a.authorize(&peer, 0, "list", &[], &json!({}))?.contact;
+    assert!(a
+        .authorize(&peer, 0, "put", &[], &json!({"name":"test"}))
+        .is_err());
     contact.access = 0;
     a.config.lock().unwrap().save(contact)?;
-    assert!(a.allow(&peer, "list", 0).is_err());
+    assert!(a.authorize(&peer, 0, "list", &[], &json!({})).is_err());
     a.profile("场务", false)?;
-    assert!(a.allow(&peer, "send", 0).is_err());
+    assert!(a.authorize(&peer, 0, "send", &[], &json!({})).is_err());
     Ok(())
 }
 #[test]
@@ -81,7 +83,7 @@ fn manual_discovery_requests_a_single_reply_and_never_grants_access() -> Result<
     assert_eq!(status["peers"].as_array().unwrap().len(), 1);
     assert_eq!(status["peers"][0]["name"], "剪辑");
     assert!(status["peers"][0]["grant"].is_null());
-    assert!(a.allow(&b.key.id, "list", 0).is_err());
+    assert!(a.authorize(&b.key.id, 0, "list", &[], &json!({})).is_err());
     Ok(())
 }
 #[test]
@@ -315,6 +317,74 @@ fn loopback_share_transfer_and_scoped_tasks() -> Result<()> {
         other.action("tasks", payload.clone(), vec![])?["stats"]["episodes"],
         8
     );
+    // Prior device grants are deliberately the opposite of the member rules.
+    let share = home.path().join(files::SHARE);
+    fs::write(share.join("公开.txt"), "ok")?;
+    fs::create_dir(share.join("素材"))?;
+    fs::write(share.join("仅夏雨.txt"), "private")?;
+    b.action(
+        "share_rule",
+        json!({"name":"","rule":{"access":1,"members":{"m2":2}}}),
+        vec![],
+    )?;
+    b.action(
+        "share_rule",
+        json!({"name":"素材","rule":{"access":1,"members":{"m1":2}}}),
+        vec![],
+    )?;
+    b.action(
+        "share_rule",
+        json!({"name":"仅夏雨.txt","rule":{"access":0,"members":{"m1":1}}}),
+        vec![],
+    )?;
+    let public = a.action("list", payload.clone(), vec![])?;
+    assert_eq!(public["access"], 1);
+    assert!(public.to_string().contains("仅夏雨"));
+    let limited = other.action("list", payload.clone(), vec![])?;
+    assert_eq!(limited["access"], 2);
+    assert!(!limited.to_string().contains("仅夏雨"));
+    assert!(other
+        .action(
+            "download",
+            json!({"id":id,"name":"仅夏雨.txt","path":[],"folder":false}),
+            vec![other_dir.path().to_path_buf()]
+        )
+        .is_err());
+    assert!(other
+        .action(
+            "trash",
+            json!({"id":id,"name":"仅夏雨.txt","path":[]}),
+            vec![]
+        )
+        .is_err());
+    let create = json!({"id":id,"name":"新目录","path":[]});
+    assert!(a.action("mkdir", create.clone(), vec![]).is_err());
+    other.action("mkdir", create, vec![])?;
+    let sub = json!({"id":id,"name":"设计","path":["素材"]});
+    assert!(other.action("mkdir", sub.clone(), vec![]).is_err());
+    a.action("mkdir", sub, vec![])?;
+    assert_eq!(
+        a.action("list", json!({"id":id,"path":["素材"]}), vec![])?["access"],
+        2
+    );
+    b.action(
+        "share_rule",
+        json!({"name":"","rule":{"access":0,"members":{}}}),
+        vec![],
+    )?;
+    let hidden = other.action("list", payload.clone(), vec![])?;
+    assert_eq!(hidden["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(hidden["rows"][0]["name"], "素材");
+    assert!(other
+        .action("list", json!({"id":id,"path":["新目录"]}), vec![])
+        .is_err());
+    b.action("share_rule", json!({"name":"素材","rule":null}), vec![])?;
+    assert!(other.action("list", payload.clone(), vec![]).is_err());
+    assert_eq!(a.action("hello", json!({"id":id}), vec![])?["access"], 1);
+    assert_eq!(
+        other.action("hello", json!({"id":id}), vec![])?["access"],
+        0
+    );
     c.access = 1;
     c.member.clear();
     b.config.lock().unwrap().save(c)?;
@@ -354,5 +424,50 @@ fn share_path_guards() -> Result<()> {
         std::os::unix::fs::symlink(tmp.path(), tmp.path().join(files::SHARE).join("outside"))?;
         assert!(files::walk(dir, &["outside".into()]).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn sharing_rules_persist_and_require_current_members() -> Result<()> {
+    let (home, mut store, mut data, _) = crate::tests::fixture()?;
+    data["members"] = json!([{"id":"m1","name":"夏雨","group":"a0"}]);
+    store.commit(data, None, None)?;
+    let a = node(home.path())?;
+    let rule = json!({"name":"","rule":{"access":1,"members":{"m1":2}}});
+    a.action("share_rule", rule.clone(), vec![])?;
+    assert!(a
+        .action(
+            "share_rule",
+            json!({"name":"","rule":{"access":3,"members":{}}}),
+            vec![]
+        )
+        .is_err());
+    assert!(a
+        .action(
+            "share_rule",
+            json!({"name":"","rule":{"access":1,"members":{"missing":2}}}),
+            vec![]
+        )
+        .is_err());
+    drop(a);
+    let a = node(home.path())?;
+    assert_eq!(
+        a.action("my_shares", json!({}), vec![])?["rules"][""],
+        rule["rule"]
+    );
+    let c = Contact {
+        id: "b".repeat(64),
+        member: "m1".into(),
+        access: 2,
+        alias: String::new(),
+        inbox: false,
+    };
+    assert_eq!(a.viewer(c.clone())?.root(), 2);
+    let mut db = store.load()?.db;
+    db["members"] = json!([]);
+    store.commit(db, None, None)?;
+    assert_eq!(a.viewer(c.clone())?.root(), 0);
+    a.action("share_rule", json!({"name":"","rule":null}), vec![])?;
+    assert_eq!(a.viewer(c)?.root(), 2);
     Ok(())
 }
