@@ -76,6 +76,8 @@ impl Access {
             .filter_map(|p| p["id"].as_str())
             .filter(|id| !id.is_empty())
             .collect();
+        let revoke = update.is_some_and(|v| v.get("revoke").is_some());
+        let mut paths = Vec::new();
         let mut current = Scope::new();
         for pass in self.passes.values().filter(|p| !p.revoked) {
             let mid = if pass.direct() {
@@ -92,14 +94,26 @@ impl Access {
                 BatchTarget::Member(member) if mid == member => pass.project.as_str(),
                 _ => continue,
             };
-            if valid.contains(id) && !current.contains_key(id) {
+            if !valid.contains(id) {
+                continue;
+            }
+            if revoke {
+                // A direct grant and several redeemed links can all authorize the same member.
+                paths.push((id, &pass.id));
+            }
+            if !current.contains_key(id) {
                 current.insert(id.to_owned(), self.rights(&pass.project, "", mid)?);
             }
         }
         let Some(v) = update else {
             return Ok(json!(current));
         };
-        let rights = checked_rights(v)?;
+        if revoke {
+            ensure!(
+                v["revoke"] == true && v.get("rights").is_none(),
+                "移除授权不能同时设置权限"
+            );
+        }
         let changes = v[field]
             .as_array()
             .filter(|items| !items.is_empty())
@@ -121,6 +135,7 @@ impl Access {
                 "成员的项目权限已变化，请刷新后重选"
             );
             if !current.contains_key(id) {
+                ensure!(!revoke, "所选{label}尚未加入，请刷新后重选");
                 let (pid, mid) = pair(id);
                 additions.push(Pass {
                     id: roster_key(pid, mid),
@@ -133,6 +148,36 @@ impl Access {
                 });
             }
         }
+        if revoke {
+            let keys: Vec<String> = paths
+                .into_iter()
+                .filter(|(id, _)| seen.contains(id))
+                .map(|(_, key)| key.clone())
+                .collect();
+            let tx = self.rules.transaction()?;
+            {
+                let mut disable =
+                    tx.prepare("UPDATE passes SET revoked=1 WHERE id=?1 AND revoked=0")?;
+                for key in &keys {
+                    ensure!(disable.execute([key])? == 1, "项目授权已变化，请刷新后重选");
+                }
+                let mut clear =
+                    tx.prepare("DELETE FROM project_permissions WHERE project=?1 AND subject=?2")?;
+                for id in seen {
+                    let (pid, mid) = pair(id);
+                    clear.execute([pid, &subject("", mid)])?;
+                    current.remove(id);
+                }
+            }
+            tx.commit()?;
+            for key in keys {
+                if let Some(pass) = self.passes.get_mut(&key) {
+                    pass.revoked = true;
+                }
+            }
+            return Ok(json!(current));
+        }
+        let rights = checked_rights(v)?;
         // The Toasty roster and the permission table share one SQLite file.
         // Commit both together, then publish the new memberships to the LAN cache.
         let tx = self.rules.transaction()?;

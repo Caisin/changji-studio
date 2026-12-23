@@ -575,6 +575,78 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn batch_revoke_closes_all_member_paths_and_rolls_back_on_error() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut access = Access::open(dir.path())?;
+        let mut cfg = block_on(Settings::open(dir.path()))?;
+        let db = json!({"projects":[{"id":"p1","stage":"active"},{"id":"p2","stage":"pool"}],"members":[{"id":"m1"},{"id":"m2"},{"id":"m3"}]});
+        let token = access.issue("p1")?;
+        for (device, mid) in [
+            ("a", "m1"),
+            ("b", "m1"),
+            ("c", "m2"),
+            ("d", "m3"),
+            ("e", ""),
+        ] {
+            access.redeem(&db, &token, device, device)?;
+            if !mid.is_empty() {
+                cfg.save(Contact {
+                    id: device.into(),
+                    member: mid.into(),
+                    alias: device.into(),
+                    access: 0,
+                    inbox: false,
+                })?;
+            }
+        }
+        access.add_member("p1", "m1")?;
+        access.add_member("p2", "m1")?;
+        let ro = json!({"report":false,"details":false,"edit":false,"team":false,"deliver":false,"assign":false,"export":false});
+        let apply = |a: &mut Access, v: &Value| {
+            a.batch_rights(&db, &cfg, BatchTarget::Project("p1"), Some(v))
+        };
+        let before = access.batch_rights(&db, &cfg, BatchTarget::Project("p1"), None)?;
+        let grant = json!({"members":[{"id":"m1","before":before["m1"]},{"id":"m2","before":before["m2"]}],"rights":ro});
+        apply(&mut access, &grant)?;
+        let remove =
+            json!({"members":[{"id":"m1","before":ro},{"id":"m2","before":ro}],"revoke":true});
+        let mut stale = remove.clone();
+        stale["members"][1]["before"] = before["m2"].clone();
+        assert!(apply(&mut access, &stale).is_err());
+        let mut conflict = remove.clone();
+        conflict["rights"] = ro.clone();
+        assert!(apply(&mut access, &conflict).is_err());
+        access.rules.execute_batch("CREATE TEMP TRIGGER reject_remove BEFORE DELETE ON project_permissions BEGIN SELECT RAISE(ABORT, 'test rollback'); END;")?;
+        assert!(apply(&mut access, &remove).is_err());
+        assert!(access.has("c", "m2"));
+        assert_eq!(
+            access
+                .rules
+                .query_row("SELECT count(*) FROM passes WHERE revoked=1", [], |r| r
+                    .get::<_, i64>(0))?,
+            0
+        );
+        access.rules.execute_batch("DROP TRIGGER reject_remove;")?;
+        assert_eq!(apply(&mut access, &remove)?, json!({"m3":before["m3"]}));
+        assert!(!access.has("c", "m2"));
+        assert!(apply(&mut access, &remove).is_err());
+        drop(access);
+        let mut access = Access::open(dir.path())?;
+        for device in ["a", "b", "c"] {
+            assert!(!access.has(device, ""));
+            assert!(access.redeem(&db, &token, device, device).is_err());
+        }
+        assert!(access.has("d", "m3") && access.has("e", ""));
+        access.redeem(&db, &token, "new", "新设备")?;
+        assert_eq!(
+            access.batch_rights(&db, &cfg, BatchTarget::Member("m1"), None)?,
+            json!({"p2":before["m1"]})
+        );
+        access.add_member("p1", "m1")?;
+        assert_eq!(json!(access.rights("p1", "", "m1")?), before["m1"]);
+        Ok(())
+    }
+    #[test]
     fn multi_use_link_and_roster_survive_reopen() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut access = Access::open(dir.path())?;

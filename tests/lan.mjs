@@ -176,10 +176,16 @@ try {
           case 'member_rights':
             return structuredClone(batches[payload.member])
           case 'batch_members':
-            for (const row of payload.members) batches[row.id][payload.pid] = payload.rights
+            for (const row of payload.members) {
+              if (payload.revoke) delete batches[row.id][payload.pid]
+              else batches[row.id][payload.pid] = payload.rights
+            }
             return null
           case 'batch_rights':
-            for (const row of payload.projects) batches[payload.member][row.id] = payload.rights
+            for (const row of payload.projects) {
+              if (payload.revoke) delete batches[payload.member][row.id]
+              else batches[payload.member][row.id] = payload.rights
+            }
             return structuredClone(batches[payload.member])
           case 'set_rights':
             roster.find((r) => r.key === payload.key).rights = payload.rights
@@ -520,6 +526,72 @@ try {
   assert.equal(applied.rights.assign, false)
   assert.equal(await p.locator('.inviteRoster strong').count(), 2)
   console.log('按项目批量设置通过，含项目切换、跨搜索全选、取消、混合新老成员和单次提交')
+
+  const removeGrants = p.getByRole('button', { name: '批量移除授权', exact: true })
+  const revokeDialog = p.getByRole('dialog', { name: '批量移除授权' })
+  const revokeRequests = () => p.evaluate(() => window.calls.filter((c) => c.payload?.revoke === true))
+  if (await p.locator('.toast').isVisible()) await p.locator('.toast').click()
+  assert.ok(await removeGrants.isDisabled())
+  await p.getByLabel('全选筛选结果').check()
+  await memberSearch.fill('林清')
+  await removeGrants.click()
+  assert.equal(await revokeDialog.locator('.batchReview span').count(), 2)
+  await revokeDialog.getByText(/春日来信/).waitFor()
+  await p.screenshot({ path: '.evidence/revoke-members.png' })
+  await revokeDialog.getByRole('button', { name: '取消' }).click()
+  assert.equal((await revokeRequests()).length, 0)
+  await removeGrants.click()
+  await click('确认移除 2 位成员的授权')
+  await p.getByText('已选 0 位成员').waitFor()
+  await p.locator('.inviteRoster').getByText('未加入').last().waitFor()
+  assert.equal(await p.locator('.inviteRoster strong').count(), 0)
+  await p.getByLabel('全选筛选结果').check()
+  assert.ok(await removeGrants.isDisabled())
+  const [byProject] = await revokeRequests()
+  assert.equal(byProject.op, 'batch_members')
+  assert.deepEqual(byProject.payload, {
+    pid: 'p2',
+    revoke: true,
+    members: [
+      { id: 'm1', before: applied.rights },
+      { id: 'm2', before: applied.rights },
+    ],
+  })
+
+  await click('按成员批量设置')
+  await p.locator('.batchPeople button').filter({ hasText: '林清' }).click()
+  await p.getByText('已加入 3 / 10 个项目').waitFor()
+  await chooseProject('春日来信').check()
+  assert.ok(await removeGrants.isDisabled())
+  await chooseProject('春日归途').check()
+  await chooseProject('星河入梦').check()
+  await projectSearch.fill('星河')
+  await p.setViewportSize({ width: 1000, height: 680 })
+  assert.ok(await p.locator('.batchScope').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+  await removeGrants.click()
+  await revokeDialog.getByText(/已跳过未加入的 1 个项目/).waitFor()
+  assert.equal(await revokeDialog.locator('.batchReview span').count(), 2)
+  await p.keyboard.press('Escape')
+  await revokeDialog.waitFor({ state: 'hidden' })
+  assert.equal((await revokeRequests()).length, 1)
+  await p.setViewportSize({ width: 1260, height: 870 })
+  if (await p.locator('.toast').isVisible()) await p.locator('.toast').click()
+  await removeGrants.click()
+  await p.screenshot({ path: '.evidence/revoke-projects.png' })
+  await click('确认移除 2 个项目的授权')
+  await p.getByText('已加入 1 / 10 个项目').waitFor()
+  await projectSearch.fill('')
+  assert.equal(await p.locator('.batchRow.picked').count(), 0)
+  assert.equal(await p.locator('.batchRow .assigned').count(), 1)
+  const removed = await revokeRequests()
+  assert.equal(removed.length, 2)
+  assert.equal(removed[1].op, 'batch_rights')
+  assert.deepEqual(removed[1].payload, {
+    member: 'm2',
+    revoke: true,
+    projects: ['p3', 'p4'].map((id) => ({ id, before: batch[0].payload.rights })),
+  })
+  console.log('按项目、按成员批量移除授权通过，含未加入跳过、跨搜索核对、取消、窄屏与授权数量刷新')
 
   await p.locator('.nav').filter({ hasText: '剧本池' }).click()
   await p.evaluate((link) => (window.deviceStatus.pending = link), link)

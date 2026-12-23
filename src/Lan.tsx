@@ -32,7 +32,6 @@ import {
   Inbox,
   RefreshCw,
   UserRound,
-  SlidersHorizontal,
   Monitor,
   HardDrive,
   ArrowUp,
@@ -42,8 +41,8 @@ import { native } from './io'
 import './lan.css'
 import {
   BatchPermissions,
-  BatchRightsDialog,
-  type BatchEntry,
+  BatchRightsActions,
+  type BatchSave,
   RightsEditor,
   type Rights,
   rightsLabel,
@@ -1079,7 +1078,7 @@ export function PermissionPage(props: PageProps) {
       ) : (
         <>
           <div className="projectPick">
-            <p className="intro">选择项目，勾选成员后统一设置权限。文件共享单独授权。</p>
+            <p className="intro">选择项目，勾选成员后批量设置或移除授权。文件共享单独授权。</p>
             {pid && (
               <select aria-label="权限项目" value={pid} onChange={(e) => select(e.target.value)}>
                 {projects.map((p) => (
@@ -1118,7 +1117,6 @@ export function ProjectInvite({
     [query, search] = useState('')
   const info = lan.status
   const addr = ip || info?.ips[0] || ''
-  const [review, preview] = useState<BatchEntry[]>()
   const all = useRef<HTMLInputElement>(null)
   const project = db.projects.find((p) => p.id === pid)
   const assigned = new Map(
@@ -1141,19 +1139,18 @@ export function ProjectInvite({
     items.forEach((m) => (on ? next.add(m.id) : next.delete(m.id)))
     pick([...next])
   }
-  async function saveBatch(rights: Rights) {
-    if (!review || busy) return
+  const saveBatch: BatchSave = async (items, change) => {
     await run(async () => {
-      await command('batch_members', {
-        pid,
-        members: review.map(({ id, before }) => ({ id, before })),
-        rights,
-      })
+      await command('batch_members', { pid, members: items, ...change })
+      configure('')
       pick([])
       search('')
-      toast('已为 ' + review.length + ' 位成员设置项目权限')
+      toast(
+        'revoke' in change
+          ? '已移除 ' + items.length + ' 位成员的项目授权'
+          : '已为 ' + items.length + ' 位成员设置项目权限',
+      )
     })
-    preview(undefined)
   }
   const memberLabel = (id: string) => {
     const m = db.members.find((x) => x.id === id)
@@ -1295,35 +1292,18 @@ export function ProjectInvite({
                 添加所选 · {selected.length}
               </button>
             )}
-            <button
-              type="button"
-              className="btn primary"
-              disabled={busy || !rows || !selected.length}
-              onClick={() => {
-                configure('')
-                preview(
-                  selected.map((m) => ({
-                    id: m.id,
-                    label: groupName(db, m.group) + ' · ' + m.name,
-                    before: assigned.get(m.id) ?? null,
-                  })),
-                )
-              }}
-            >
-              <SlidersHorizontal />
-              统一设置权限
-            </button>
-          </div>
-          {review && (
-            <BatchRightsDialog
+            <BatchRightsActions
               target="成员"
-              entries={review}
-              busy={busy}
+              entries={selected.map((m) => ({
+                id: m.id,
+                label: groupName(db, m.group) + ' · ' + m.name,
+                before: assigned.get(m.id) ?? null,
+              }))}
+              busy={busy || !rows}
               name={project ? project.title + ' · ' + projectCode(project.code) : '当前项目'}
-              cancel={() => preview(undefined)}
               save={saveBatch}
             />
-          )}
+          </div>
           <p>可勾选离线成员。保存权限时自动加入项目，未关联设备的成员可在「局域网协作」中绑定。</p>
           <div className="lanLine passRow">
             <b>多人邀请链接</b>

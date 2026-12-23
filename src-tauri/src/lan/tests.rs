@@ -808,6 +808,12 @@ fn two_of_ten_shared_projects_enforce_scoped_reads_writes_exports_and_revocation
     let again = read("shared_view")?;
     assert_eq!(again["rights"]["p2"]["report"], true);
     assert_eq!(again["rights"]["p2"]["assign"], false);
+    host.action("add_members", json!({"pid":"p1","members":["m1"]}), vec![])?;
+    let latest = read("shared_view")?;
+    let revoke = json!({"member":"m1","projects":[{"id":"p1","before":latest["rights"]["p1"]},{"id":"p2","before":latest["rights"]["p2"]}],"revoke":true});
+    assert_eq!(host.action("batch_rights", revoke, vec![])?, json!({}));
+    assert!(read("shared_view").is_err());
+    assert!(read("shared_export").is_err());
     host.profile("制作", false)?;
     Ok(())
 }
@@ -859,6 +865,15 @@ fn batch_members_updates_only_selected_people_in_one_project() -> Result<()> {
     let host = node(home.path())?;
     for mid in ["m1", "m2"] {
         assert_eq!(read(&host, mid)?, json!({"p1":rights,"p2":before["p2"]}));
+    }
+    assert_eq!(read(&host, "m3")?, other);
+    let remove = json!({"pid":"p1","members":[{"id":"m1","before":rights},{"id":"m2","before":rights}],"revoke":true});
+    assert_eq!(
+        host.action("batch_members", remove, vec![])?,
+        json!({"m3":other["p1"]})
+    );
+    for mid in ["m1", "m2"] {
+        assert_eq!(read(&host, mid)?, second);
     }
     assert_eq!(read(&host, "m3")?, other);
     Ok(())

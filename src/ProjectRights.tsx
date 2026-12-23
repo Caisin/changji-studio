@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom'
 import { useEffect, useRef, useState } from 'react'
 import { groupName, projectCode, stages, type DB, type Project } from './model'
-import { Check, Search, X, RefreshCw, SlidersHorizontal } from 'lucide-react'
+import { Check, Search, X, RefreshCw, SlidersHorizontal, CircleMinus } from 'lucide-react'
 import type { Status } from './lanApi'
 import { command } from './lanApi'
 import './rights.css'
@@ -243,7 +243,7 @@ export function BatchPermissions({ db, projects, status, toast }: BatchProps) {
   if (!projects.length) return <div className="card empty">请先创建项目，再分配成员权限。</div>
   return (
     <>
-      <p className="intro">选择一位成员，勾选项目后统一设置权限。离线成员也可以提前分配。</p>
+      <p className="intro">选择一位成员，勾选项目后批量设置或移除授权。离线成员也可以提前分配。</p>
       <div className="batchRights">
         <section className="card">
           <div className="batchHeader">
@@ -309,7 +309,6 @@ function BatchProjects({
   const [picked, select] = useState<Set<string>>(new Set())
   const [err, fail] = useState('')
   const [busy, working] = useState(false)
-  const [review, preview] = useState(false)
   const all = useRef<HTMLInputElement>(null)
   const [refresh, reload] = useState(0)
   const keyword = query.trim().toLowerCase()
@@ -351,22 +350,24 @@ function BatchProjects({
     items.forEach((p) => (on ? next.add(p.id) : next.delete(p.id)))
     select(next)
   }
-  async function save(rights: Rights) {
-    if (busy || !current || !selected.length) return
+  const save: BatchSave = async (items, change) => {
+    if (busy || !current || !items.length) return
     working(true)
     try {
       const rows = await command<MemberScope>('batch_rights', {
         member: mid,
-        projects: selected.map((p) => ({ id: p.id, before: current[p.id] ?? null })),
-        rights,
+        projects: items,
+        ...change,
       })
       setCurrent(rows)
-      preview(false)
       select(new Set())
       if (filter !== 'all') setFilter('all')
-      toast('已为' + name + '设置 ' + selected.length + ' 个项目的权限')
+      toast(
+        'revoke' in change
+          ? '已移除' + name + '在 ' + items.length + ' 个项目的授权'
+          : '已为' + name + '设置 ' + items.length + ' 个项目的权限',
+      )
     } catch (e) {
-      preview(false)
       fail(String(e))
     } finally {
       working(false)
@@ -479,17 +480,7 @@ function BatchProjects({
           </button>
         )}
         <div className="spacer" />
-        <button
-          className="btn primary"
-          disabled={!selected.length || !current || busy || !!err}
-          onClick={() => preview(true)}
-        >
-          <SlidersHorizontal />
-          统一设置权限
-        </button>
-      </div>
-      {review && (
-        <BatchRightsDialog
+        <BatchRightsActions
           name={name}
           target="项目"
           entries={selected.map((p) => ({
@@ -497,31 +488,91 @@ function BatchProjects({
             label: p.title + ' · ' + (projectCode(p.code) || '未编号'),
             before: current?.[p.id] ?? null,
           }))}
-          busy={busy}
-          cancel={() => preview(false)}
+          busy={busy || !current || !!err}
           save={save}
         />
-      )}
+      </div>
     </section>
   )
 }
 
-export type BatchEntry = { id: string; label: string; before: Rights | null }
-export function BatchRightsDialog({
-  name,
-  target,
-  entries,
-  busy,
-  cancel,
-  save,
-}: {
+type BatchEntry = { id: string; label: string; before: Rights | null }
+type BatchChange = { rights: Rights } | { revoke: true }
+export type BatchSave = (items: Omit<BatchEntry, 'label'>[], change: BatchChange) => Promise<void>
+type BatchReview = { entries: BatchEntry[]; revoke: boolean; skipped: number }
+type BatchPropsForActions = {
   name: string
   target: '成员' | '项目'
   entries: BatchEntry[]
   busy: boolean
+  save: BatchSave
+}
+export function BatchRightsActions({ name, target, entries, busy, save }: BatchPropsForActions) {
+  const [review, preview] = useState<BatchReview>()
+  const authorized = entries.filter((e) => e.before)
+  async function submit(change: BatchChange) {
+    if (busy || !review) return
+    await save(
+      review.entries.map(({ id, before }) => ({ id, before })),
+      change,
+    )
+    preview(undefined)
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="btn batchRemove"
+        disabled={busy || !authorized.length}
+        title={authorized.length ? '移除所选的已有授权' : '请勾选已加入的' + target}
+        onClick={() =>
+          preview({ entries: authorized, revoke: true, skipped: entries.length - authorized.length })
+        }
+      >
+        <CircleMinus />
+        批量移除授权
+      </button>
+      <button
+        type="button"
+        className="btn primary"
+        disabled={busy || !entries.length}
+        onClick={() => preview({ entries, revoke: false, skipped: 0 })}
+      >
+        <SlidersHorizontal />
+        统一设置权限
+      </button>
+      {review && (
+        <BatchRightsDialog
+          name={name}
+          target={target}
+          review={review}
+          busy={busy}
+          cancel={() => preview(undefined)}
+          submit={submit}
+        />
+      )}
+    </>
+  )
+}
+
+function BatchRightsDialog({
+  name,
+  target,
+  review,
+  busy,
+  cancel,
+  submit,
+}: {
+  name: string
+  target: '成员' | '项目'
+  review: BatchReview
+  busy: boolean
   cancel: () => void
-  save: (rights: Rights) => void
+  submit: (change: BatchChange) => void
 }) {
+  const { entries, revoke, skipped } = review
+  const unit = target === '项目' ? ' 个项目' : ' 位成员'
+  const count = entries.length + unit
   const modal = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const dialog = modal.current!
@@ -532,7 +583,7 @@ export function BatchRightsDialog({
   const updated = entries.length - added
   const first = entries[0].before ?? participant
   const mixed = entries.some((e) => keys.some((k) => (e.before ?? participant)[k] !== first[k]))
-  const title = '批量设置' + target + '权限'
+  const title = revoke ? '批量移除授权' : '批量设置' + target + '权限'
   return createPortal(
     <dialog
       className="batchModal"
@@ -552,30 +603,62 @@ export function BatchRightsDialog({
           <X />
         </button>
       </div>
-      <p>
-        {target === '项目'
-          ? '将加入 ' + added + ' 个新项目，更新 ' + updated + ' 个已有项目的权限。'
-          : '将添加 ' + added + ' 位新成员，更新 ' + updated + ' 位已有成员的权限。'}
-        未勾选的{target}保持不变。
-      </p>
+      {revoke ? (
+        <p>
+          将移除 <b>{name}</b>{' '}
+          {target === '项目' ? '在以下 ' + count + ' 的访问权限' : '中以下 ' + count + ' 的访问权限'}。
+          {skipped > 0 && '已跳过未加入的 ' + skipped + unit + '。'}
+        </p>
+      ) : (
+        <p>
+          {target === '项目'
+            ? '将加入 ' + added + ' 个新项目，更新 ' + updated + ' 个已有项目的权限。'
+            : '将添加 ' + added + ' 位新成员，更新 ' + updated + ' 位已有成员的权限。'}
+          未勾选的{target}保持不变。
+        </p>
+      )}
       <div className="batchReview">
         {entries.map((e) => (
           <span key={e.id}>
-            <Check />
+            {revoke ? <CircleMinus /> : <Check />}
             {e.label}
-            {target === '成员' && ' · ' + (e.before ? rightsLabel(e.before) : '新加入')}
+            {(revoke || target === '成员') && ' · ' + (e.before ? rightsLabel(e.before) : '新加入')}
           </span>
         ))}
       </div>
-      {mixed && <p>所选{target}当前权限不同，请核对下方将统一应用的权限。</p>}
-      <RightsEditor
-        name={name}
-        count={entries.length + (target === '项目' ? ' 个项目' : ' 位成员')}
-        rights={mixed ? participant : first}
-        busy={busy}
-        cancel={cancel}
-        save={save}
-      />
+      {revoke ? (
+        <>
+          <p>
+            直接授权和关联设备通过邀请获得的访问权限将一并移除。工作室成员、原有任务和文件共享权限保留。多人邀请链接仍然有效。
+          </p>
+          <div className="lanLine">
+            <div className="spacer" />
+            <button type="button" className="btn" disabled={busy} onClick={cancel}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn batchConfirmRemove"
+              disabled={busy}
+              onClick={() => submit({ revoke: true })}
+            >
+              确认移除 {count}的授权
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          {mixed && <p>所选{target}当前权限不同，请核对下方将统一应用的权限。</p>}
+          <RightsEditor
+            name={name}
+            count={count}
+            rights={mixed ? participant : first}
+            busy={busy}
+            cancel={cancel}
+            save={(rights) => submit({ rights })}
+          />
+        </>
+      )}
     </dialog>,
     document.body,
   )

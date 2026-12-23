@@ -410,3 +410,25 @@
 .projectInvite .inviteRoster {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
 }
+.batchBar {
+  flex-wrap: wrap;
+}
+.btn.batchRemove:not(:disabled) {
+  color: #bd3742;
+  border-color: #edc8ca;
+}
+.btn.batchRemove:not(:disabled):hover {
+  background: #fff4f4;
+}
+.btn.batchConfirmRemove {
+  background: #c13841;
+  color: white;
+  border-color: transparent;
+}
+.btn.batchConfirmRemove:hover {
+  background: #a82d35;
+}
+.batchModal p b {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
