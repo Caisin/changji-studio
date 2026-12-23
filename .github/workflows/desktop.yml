@@ -4,6 +4,14 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "Mac 构建机（两种机型均生成通用包）"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+        default: macos-15-intel
 
 permissions:
   contents: read
@@ -21,10 +29,10 @@ jobs:
             targets: i686-pc-windows-msvc
             test_target: i686-pc-windows-msvc
           - name: macOS Universal
-            os: macos-26
+            os: ${{ inputs.mac_runner || 'macos-15-intel' }}
             key: macos-universal
             targets: aarch64-apple-darwin x86_64-apple-darwin
-            test_target: aarch64-apple-darwin
+            test_target: ${{ inputs.mac_runner == 'macos-15' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     env:
@@ -50,7 +58,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             src-tauri/target
-          key: cargo-${{ matrix.key }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: cargo-${{ matrix.key }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
       - name: Install dependencies and run application tests
         run: |
           npm ci --no-audit
