@@ -21,7 +21,7 @@ jobs:
             targets: i686-pc-windows-msvc
             test_target: i686-pc-windows-msvc
           - name: macOS Universal
-            os: macos-15
+            os: macos-26
             key: macos-universal
             targets: aarch64-apple-darwin x86_64-apple-darwin
             test_target: aarch64-apple-darwin
