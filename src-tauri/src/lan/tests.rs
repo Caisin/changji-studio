@@ -42,10 +42,11 @@ fn settings_survive_reopen_and_beacons_expire() -> Result<()> {
     let IpAddr::V4(ip) = source.ip() else {
         bail!("expected IPv4")
     };
-    a.beacon(ip, &buf[..n])?;
+    assert!(!a.beacon(ip, &buf[..n])?);
     assert_eq!(a.status()["peers"][0]["name"], "工作机");
     a.peers.lock().unwrap().get_mut(&peer).unwrap().at -= Duration::from_secs(TTL + 1);
     assert!(a.status()["peers"][0]["ip"].is_null());
+    assert_eq!(a.status()["peers"][0]["grant"]["member"], "m1");
     let mut contact = a.allow(&peer, "list", 0)?;
     assert!(a.allow(&peer, "put", 0).is_err());
     contact.access = 0;
@@ -53,6 +54,34 @@ fn settings_survive_reopen_and_beacons_expire() -> Result<()> {
     assert!(a.allow(&peer, "list", 0).is_err());
     a.profile("场务", false)?;
     assert!(a.allow(&peer, "send", 0).is_err());
+    Ok(())
+}
+#[test]
+fn manual_discovery_requests_a_single_reply_and_never_grants_access() -> Result<()> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let a = node(first.path())?;
+    let b = node(second.path())?;
+    let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    rx.set_read_timeout(Some(Duration::from_secs(2)))?;
+    a.test_port.store(rx.local_addr()?.port() as usize, SeqCst);
+    assert!(a.action("discover", json!({}), vec![]).is_err());
+    a.config.lock().unwrap().set("统筹".into(), true)?;
+    b.config.lock().unwrap().set("剪辑".into(), true)?;
+    a.action("discover", json!({}), vec![])?;
+    let mut buf = [0; 1024];
+    let (n, _) = rx.recv_from(&mut buf)?;
+    assert!(b.beacon(Ipv4Addr::LOCALHOST, &buf[..n])?);
+    assert!(a.beacon(Ipv4Addr::LOCALHOST, &buf[..n]).is_err());
+    let reply = b.announcement(false)?;
+    for _ in 0..2 {
+        assert!(!a.beacon(Ipv4Addr::LOCALHOST, reply.as_bytes())?);
+    }
+    let status = a.status();
+    assert_eq!(status["peers"].as_array().unwrap().len(), 1);
+    assert_eq!(status["peers"][0]["name"], "剪辑");
+    assert!(status["peers"][0]["grant"].is_null());
+    assert!(a.allow(&b.key.id, "list", 0).is_err());
     Ok(())
 }
 #[test]

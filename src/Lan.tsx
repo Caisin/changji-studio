@@ -101,11 +101,60 @@ export function useLan() {
   return { status, refresh, error }
 }
 type PageProps = { db: DB; lan: ReturnType<typeof useLan>; toast: (s: string) => void }
+function DiscoverButton({
+  lan,
+  toast,
+  disabled,
+  goOnline,
+}: Pick<PageProps, 'lan' | 'toast'> & { disabled: boolean; goOnline?: () => Promise<void> }) {
+  const [searching, setSearching] = useState(false)
+  async function discover() {
+    setSearching(true)
+    try {
+      if (!lan.status?.online && goOnline) await goOnline()
+      await command('discover')
+      await new Promise((resolve) => setTimeout(resolve, 950))
+      toast('已发送发现请求，成员列表会自动更新')
+    } catch (e) {
+      toast(String(e))
+    } finally {
+      await lan.refresh()
+      setSearching(false)
+    }
+  }
+  return (
+    <button
+      className="lite lanDiscover"
+      disabled={disabled || searching}
+      aria-busy={searching}
+      onClick={discover}
+      title="重新发现同一局域网的成员和设备"
+    >
+      <RefreshCw />
+      {searching ? '发现中…' : lan.status?.online ? '刷新成员' : '上线并刷新'}
+    </button>
+  )
+}
+const peerLabel = (p: Peer) => p.grant?.alias || p.name || '设备 ' + p.id.slice(0, 8)
+function memberDirectory(db: DB, peers: Peer[]) {
+  const byMember = new Map(db.members.map((m) => [m.id, [] as Peer[]]))
+  const devices: Peer[] = []
+  for (const p of peers) (byMember.get(p.grant?.member ?? '') ?? devices).push(p)
+  const people = db.members
+    .map((m) => {
+      const linked = byMember.get(m.id)!
+      return { ...m, groupLabel: groupName(db, m.group), linked, online: linked.some((p) => !!p.ip) }
+    })
+    .sort((a, b) => Number(b.online) - Number(a.online))
+  return { people, devices }
+}
 export function LanPage({ db, lan, toast }: PageProps) {
   const { status: s, refresh, error } = lan
   const [name, rename] = useState<string>(),
     [ip, host] = useState(''),
-    [current, select] = useState(''),
+    [current, setDevice] = useState(''),
+    [pendingMember, setPendingMember] = useState(''),
+    [query, search] = useState(''),
     [busy, working] = useState(false)
   if (!native || !s)
     return (
@@ -118,6 +167,25 @@ export function LanPage({ db, lan, toast }: PageProps) {
     )
   const peers = s.peers.slice().sort((a, b) => Number(!!b.ip) - Number(!!a.ip))
   const peer = peers.find((p) => p.id === current)
+  const { people, devices } = memberDirectory(db, peers)
+  const online = people.filter((m) => m.online).length
+  const pending = people.find((m) => m.id === pendingMember && !m.linked.length && !peer?.grant?.member)
+  const selected = people.find((m) => m.id === peer?.grant?.member)
+  async function refreshDevice() {
+    setPendingMember('')
+    await refresh()
+  }
+  const needle = query.trim().toLowerCase()
+  const matches = (p: Peer) =>
+    [p.name, p.grant?.alias, p.ip, p.id].some((value) => value?.toLowerCase().includes(needle))
+  const visible = people.filter(
+    (m) => (m.name + ' ' + m.groupLabel).toLowerCase().includes(needle) || m.linked.some(matches),
+  )
+  const nearby = devices.filter(matches)
+  function select(id: string, member = '') {
+    setDevice(id)
+    setPendingMember(member)
+  }
   async function run(fn: () => Promise<unknown>) {
     if (busy) return
     working(true)
@@ -129,6 +197,11 @@ export function LanPage({ db, lan, toast }: PageProps) {
     } finally {
       working(false)
     }
+  }
+  async function goOnline() {
+    await command('profile', { name: name ?? s?.name, online: true })
+    rename(undefined)
+    await refresh()
   }
   function profile(online: boolean) {
     run(async () => {
@@ -207,23 +280,75 @@ export function LanPage({ db, lan, toast }: PageProps) {
       <div className="lanSplit">
         <div className="card lanPeers">
           <div className="lanLine">
-            <h2>附近设备</h2>
-            <small>{peers.filter((v) => v.ip).length} 在线</small>
+            <h2>成员列表</h2>
+            <DiscoverButton {...{ lan, toast, goOnline }} disabled={busy} />
           </div>
-          {peers.map((p) => (
-            <button className={p.id === current ? 'chosen' : ''} key={p.id} onClick={() => select(p.id)}>
-              <span className={'lanDot ' + (p.ip ? 'on' : '')} />
-              <span>
-                <b>{p.grant?.alias || p.name || p.id.slice(0, 8)}</b>
-                <small>
-                  {p.ip || '离线'}
-                  {p.grant?.member ? ' · 已关联' : ''}
-                </small>
-              </span>
-              <ChevronRight />
-            </button>
-          ))}
-          {!peers.length && <p>{s.online ? '正在自动发现设备…' : '上线后可发现同一网络的用户'}</p>}
+          <div className="lanCounts" aria-live="polite">
+            <span className="lanDot on" />
+            {online} 在线
+            <span className="lanDot" />
+            {people.length - online} 离线
+          </div>
+          <input
+            type="search"
+            aria-label="搜索成员、分组或设备"
+            placeholder="搜索成员、分组或设备"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+          />
+          <div className="lanRoster" aria-label="工作室成员">
+            {visible.map((m) => (
+              <button
+                key={m.id}
+                className={(selected || pending)?.id === m.id ? 'chosen' : ''}
+                onClick={() => (m.linked.length ? select(m.linked[0].id) : select('', m.id))}
+              >
+                <span className={'lanDot ' + (m.online ? 'on' : '')} />
+                <span>
+                  <b>{m.name}</b>
+                  <small>
+                    {m.groupLabel}
+                    {!m.linked.length
+                      ? ' · 未关联设备'
+                      : m.linked.length > 1
+                        ? ' · ' + m.linked.length + ' 台设备'
+                        : ''}
+                  </small>
+                </span>
+                <span className={'lanPresence ' + (m.online ? 'on' : '')}>
+                  {m.online ? '在线' : '离线'}
+                </span>
+              </button>
+            ))}
+            {!visible.length && (
+              <p>{people.length ? '没有匹配的成员' : '请在工作室设置中添加分组成员。'}</p>
+            )}
+          </div>
+          <div className="lanLine lanOthers">
+            <h2>其他设备</h2>
+            <small>{devices.length} 台</small>
+          </div>
+          <div className="lanRoster lanDevices">
+            {nearby.map((p) => (
+              <button
+                className={p.id === current ? 'chosen' : ''}
+                key={p.id}
+                onClick={() => select(p.id)}
+              >
+                <span className={'lanDot ' + (p.ip ? 'on' : '')} />
+                <span>
+                  <b>{peerLabel(p)}</b>
+                  <small>{p.ip ? '在线 · ' + p.ip : '离线'}</small>
+                </span>
+                <ChevronRight />
+              </button>
+            ))}
+            {!nearby.length && (
+              <p>
+                {needle ? '没有匹配的设备' : s.online ? '暂无其他设备' : '上线后可发现同一网络的设备'}
+              </p>
+            )}
+          </div>
           <form
             className="lanManual"
             onSubmit={(e) => {
@@ -231,7 +356,7 @@ export function LanPage({ db, lan, toast }: PageProps) {
               run(async () => {
                 const r = await command<{ id: string }>('probe', { ip })
                 host('')
-                select(r.id)
+                select(r.id, pending?.id)
               })
             }}
           >
@@ -251,14 +376,54 @@ export function LanPage({ db, lan, toast }: PageProps) {
         </div>
         <div className="card lanPad lanDetail">
           {peer ? (
-            <PeerPanel key={peer.id} {...{ peer, db, toast, refresh }} />
+            <>
+              {selected && selected.linked.length > 1 && (
+                <div className="lanLine lanSwitcher">
+                  <b>{selected.name}的设备</b>
+                  {selected.linked.map((p) => (
+                    <button
+                      key={p.id}
+                      className={'lite ' + (peer.id === p.id ? 'chosen' : '')}
+                      onClick={() => select(p.id)}
+                    >
+                      {peerLabel(p)} · {p.ip ? '在线' : '离线'}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <PeerPanel
+                key={peer.id}
+                {...{ peer, db, toast }}
+                refresh={refreshDevice}
+                suggest={pending?.id}
+              />
+            </>
+          ) : pending ? (
+            <div className="lanEmpty">
+              <UserRound />
+              <h2>
+                {pending.name} · {pending.groupLabel}
+              </h2>
+              <p>
+                尚未关联设备。
+                {s.online
+                  ? '选择在线设备，核对标识后保存设置。若未找到设备，请点击「刷新成员」或手动连接。'
+                  : '请先上线，再发现并关联成员的设备。'}
+              </p>
+              {devices
+                .filter((p) => p.ip && !p.grant?.member)
+                .map((p) => (
+                  <button className="btn" key={p.id} onClick={() => select(p.id, pending.id)}>
+                    <Monitor />
+                    {peerLabel(p)} · {p.ip}
+                  </button>
+                ))}
+            </div>
           ) : (
             <div className="lanEmpty">
               <Network />
-              <h2>{s.online ? '选择设备开始协作' : '文件留在自己的电脑上'}</h2>
-              <p>
-                把要共享的内容放入「我的共享」。选中对方设备，核对标识，再为对方设置权限。互传文件会单独保存在收件箱。
-              </p>
+              <h2>{s.online ? '选择成员或设备开始协作' : '上线后可发现成员设备'}</h2>
+              <p>选择成员可关联设备、设置权限或互传文件。成员有多台设备时，任意一台在线就会显示在线。</p>
             </div>
           )}
         </div>
@@ -279,20 +444,27 @@ export function LanPage({ db, lan, toast }: PageProps) {
 function PeerPanel({
   peer: p,
   memberOnly = false,
+  suggest = '',
   db,
   toast,
   refresh,
 }: {
   peer: Peer
   memberOnly?: boolean
+  suggest?: string
   db: DB
   toast: (s: string) => void
   refresh: () => Promise<void>
 }) {
   const { id } = p
-  const [grant, setGrant] = useState<Grant>(
-    p.grant || { id, alias: '', inbox: false, member: '', access: 0 },
-  )
+  const [grant, setGrant] = useState<Grant>({
+    id,
+    alias: '',
+    inbox: false,
+    access: 0,
+    ...p.grant,
+    member: p.grant?.member || suggest,
+  })
   const [tab, choose] = useState(memberOnly ? 'tasks' : 'grant'),
     [rights, allow] = useState<Share>(),
     [err, error] = useState(''),
@@ -426,9 +598,9 @@ function PeerPanel({
           <UserRound />
         </span>
         <div>
-          <h2>{p.grant?.alias || rights?.name || p.name || '离线设备'}</h2>
+          <h2>{p.grant?.alias || rights?.name || p.name || peerLabel(p)}</h2>
           <small>
-            {rights?.name || p.name} · {fingerprint(id)}
+            {active ? (rights?.name || p.name) + ' · ' + p.ip : '离线'} · {fingerprint(id)}
           </small>
         </div>
         <div className="spacer" />
@@ -1116,9 +1288,10 @@ export function MemberHome({
           </p>
           {(err || lan.error) && <p className="lanErr">{err || lan.error}</p>}
         </div>
-        {!!hosts.length && (
+        {(!!hosts.length || s?.online) && (
           <div className="lanLine">
             <b>项目创建人</b>
+            {s?.online && <DiscoverButton lan={lan} toast={toast} disabled={busy} />}
             {hosts.map((h) => (
               <button
                 key={h.id}

@@ -62,7 +62,7 @@
 }
 .lanSplit {
   display: grid;
-  grid-template-columns: clamp(202px, 22%, 280px) minmax(0, 1fr);
+  grid-template-columns: clamp(235px, 26%, 310px) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -71,44 +71,113 @@
 }
 .lanPeers > .lanLine {
   justify-content: space-between;
-  margin: 2px 6px 16px;
+  margin: 2px 4px 10px;
+  gap: 5px;
 }
-.lanPeers > button {
+.lanPeers h2 {
+  font-size: 15px;
+  margin: 0;
+}
+.lanDiscover svg {
+  width: 14px;
+  height: 14px;
+}
+.lanDiscover[aria-busy='true'] svg {
+  animation: lanSpin 1s linear infinite;
+}
+@keyframes lanSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.lanCounts {
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  color: #686f82;
+  gap: 6px;
+  margin: 0 5px 12px;
+}
+.lanCounts .lanDot:not(.on) {
+  margin-left: 10px;
+}
+.lanPeers input[type='search'] {
+  width: 100%;
+  margin-bottom: 7px;
+  height: 34px;
+  font-size: 12px;
+}
+.lanRoster {
+  max-height: clamp(185px, 34vh, 410px);
+  overflow: auto;
+}
+.lanDevices {
+  max-height: 192px;
+}
+.lanRoster > button .lanPresence {
+  color: #777f93;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.lanRoster > button .lanPresence.on {
+  color: #118067;
+}
+.lanPeers > .lanOthers {
+  border-top: 1px solid var(--line);
+  padding-top: 15px;
+  margin: 12px 5px 5px;
+}
+.lanSwitcher {
+  padding-bottom: 15px;
+  margin-bottom: 15px;
+  border-bottom: 1px solid var(--line);
+}
+.lanSwitcher .lite,
+.lanEmpty .btn {
+  max-width: 100%;
+  white-space: normal;
+  word-break: break-word;
+}
+.lanSwitcher .chosen {
+  color: white;
+  background: var(--purple);
+}
+.lanRoster > button {
   display: flex;
   text-align: left;
   width: 100%;
-  padding: 13px 10px;
+  padding: 10px 8px;
   justify-content: flex-start;
   gap: 10px;
   border-radius: 10px;
 }
-.lanPeers > button > span:nth-child(2) {
+.lanRoster > button > span:nth-child(2) {
   min-width: 0;
   flex: 1;
 }
-.lanPeers > button b,
-.lanPeers > button small,
+.lanRoster > button b,
+.lanRoster > button small,
 .lanEntry span {
   display: block;
   text-overflow: ellipsis;
   white-space: nowrap;
   overflow: hidden;
 }
-.lanPeers > button small {
+.lanRoster > button small {
   margin-top: 4px;
 }
-.lanPeers > button svg {
+.lanRoster > button svg {
   color: #959aad;
   width: 15px;
 }
-.lanPeers > p {
+.lanRoster > p {
   padding: 10px 6px 18px;
 }
-.lanPeers > button:hover,
+.lanRoster > button:hover,
 .lanEntry:hover {
   background: #f8f8fd;
 }
-.lanPeers > button.chosen,
+.lanRoster > button.chosen,
 .lanEntry.chosen {
   background: var(--tint);
   color: var(--purple);

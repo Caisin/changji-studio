@@ -146,6 +146,7 @@ impl Lan {
         let id = v["id"].as_str().unwrap_or("");
         match op {
             "status" => return Ok(self.status()),
+            "discover" => self.discover()?,
             "add_members" | "issue" | "invites" | "revoke" => return self.invite_action(op, &v),
             "dismiss" => self.access.lock().unwrap().pending = None,
             "join" => {

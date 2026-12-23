@@ -65,6 +65,13 @@ fn interfaces() -> Vec<(Ipv4Addr, Ipv4Addr)> {
         })
         .collect()
 }
+fn broadcasts() -> HashSet<Ipv4Addr> {
+    interfaces()
+        .into_iter()
+        .map(|v| v.1)
+        .chain([Ipv4Addr::BROADCAST])
+        .collect()
+}
 impl Lan {
     fn new(home: PathBuf, store: Arc<Mutex<Store>>) -> Result<Arc<Self>> {
         let config = tauri::async_runtime::block_on(Settings::open(&home))?;
@@ -173,22 +180,52 @@ impl Lan {
         thread::spawn(move || server.listen(listener, udp, epoch));
         Ok(())
     }
-    fn beacon(&self, ip: Ipv4Addr, buf: &[u8]) -> Result<()> {
+    fn announcement(&self, discover: bool) -> Result<String> {
+        let cfg = self.config.lock().unwrap();
+        ensure!(cfg.online, "请先上线再发现成员");
+        Ok(
+            json!({"protocol":"changji-1","id":self.key.id,"name":cfg.name,"discover":discover})
+                .to_string(),
+        )
+    }
+    fn discover(&self) -> Result<()> {
+        let packet = self.announcement(true)?;
+        let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        udp.set_broadcast(true)?;
+        #[cfg(not(test))]
+        let destinations = broadcasts().into_iter().map(|ip| (ip, PORT));
+        #[cfg(test)]
+        let destinations = [(Ipv4Addr::LOCALHOST, self.test_port.load(SeqCst) as u16)];
+        let mut sent = false;
+        for addr in destinations {
+            sent |= udp.send_to(packet.as_bytes(), addr).is_ok();
+        }
+        ensure!(sent, "发送发现请求失败，请检查局域网连接与访问权限");
+        Ok(())
+    }
+    fn beacon(&self, ip: Ipv4Addr, buf: &[u8]) -> Result<bool> {
         let v: Value = serde_json::from_slice(buf)?;
         ensure!(v["protocol"] == "changji-1");
-        self.remember(ip, text(&v, "id")?, text(&v, "name")?)
+        self.remember(ip, text(&v, "id")?, text(&v, "name")?)?;
+        Ok(v["discover"] == true)
     }
     fn listen(self: Arc<Self>, listener: TcpListener, udp: UdpSocket, epoch: usize) {
         let mut due = Instant::now();
+        let mut replied = HashSet::new();
+        let mut reset = Instant::now();
         while self.epoch.load(SeqCst) == epoch {
             if Instant::now() >= due {
-                let data=json!({"protocol":"changji-1","id":self.key.id,"name":self.config.lock().unwrap().name}).to_string();
-                let mut addrs: HashSet<_> = interfaces().into_iter().map(|v| v.1).collect();
-                addrs.insert(Ipv4Addr::BROADCAST);
-                for ip in addrs {
+                let Ok(data) = self.announcement(false) else {
+                    break;
+                };
+                for ip in broadcasts() {
                     let _ = udp.send_to(data.as_bytes(), (ip, PORT));
                 }
                 due = Instant::now() + Duration::from_secs(3);
+            }
+            if reset.elapsed() >= Duration::from_secs(1) {
+                replied.clear();
+                reset = Instant::now();
             }
             let mut buf = [0; 1024];
             for _ in 0..32 {
@@ -196,7 +233,12 @@ impl Lan {
                     break;
                 };
                 if let IpAddr::V4(ip) = addr.ip() {
-                    let _ = self.beacon(ip, &buf[..size]);
+                    // Reply to the fixed listener, never to the sender's ephemeral port.
+                    if self.beacon(ip, &buf[..size]).unwrap_or(false) && replied.insert(ip) {
+                        if let Ok(data) = self.announcement(false) {
+                            let _ = udp.send_to(data.as_bytes(), (ip, PORT));
+                        }
+                    }
                 }
             }
             if let Ok((tcp, addr)) = listener.accept() {

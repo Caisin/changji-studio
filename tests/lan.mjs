@@ -72,7 +72,11 @@ try {
           case 'status':
             return structuredClone(status)
           case 'profile':
-            Object.assign(status, payload, { peers: payload.online ? [peer] : [] })
+            Object.assign(status, payload, { peers: peer.grant ? [{ ...peer, ip: null }] : [] })
+            return null
+          case 'discover':
+            if (!status.online) throw Error('请先上线')
+            status.peers = [peer]
             return null
           case 'issue':
             return {
@@ -137,15 +141,60 @@ try {
   })
   await p.goto(server.resolvedUrls.local[0])
   await p.locator('.nav').filter({ hasText: '局域网协作' }).click()
-  await click('上线')
-  await p.locator('.lanPeers>button').first().click()
+  const people = p.locator('.lanRoster[aria-label="工作室成员"] button')
+  const states = p.locator('.lanPresence')
+  const search = p.getByLabel('搜索成员、分组或设备')
+  await p.getByText('成员列表', { exact: true }).waitFor()
+  assert.deepEqual(await states.allTextContents(), ['离线', '离线'])
+  await search.fill('林清')
+  assert.equal(await people.count(), 1)
+  await search.fill('资产一组')
+  assert.equal(await people.count(), 2)
+  await search.fill('')
+  await people.filter({ hasText: '夏雨' }).click()
+  await click('上线并刷新')
+  await p.locator('.lanEmpty button').filter({ hasText: '夏雨的 Mac' }).click()
+  assert.equal(await p.locator('.lanGrant select').first().inputValue(), 'm1')
+  assert.equal(await p.evaluate(() => window.calls.some((c) => c.op === 'grant')), false)
   await p.getByPlaceholder(/如 张宁/).fill('夏雨 · 资产')
   await p.locator('.lanGrant select').first().selectOption('m1')
   await p.locator('.lanGrant select').last().selectOption('2')
   await p.locator('.lanGrant input[type=checkbox]').check()
   await click('保存设置')
-  await p.locator('.lanPeers b').filter({ hasText: '夏雨 · 资产' }).waitFor()
+  await p.locator('.lanPresence.on').waitFor()
+  assert.deepEqual(await states.allTextContents(), ['在线', '离线'])
   await p.screenshot({ path: '.evidence/lan-grant.png' })
+  await click('下线')
+  await p.getByRole('button', { name: '上线', exact: true }).waitFor()
+  assert.deepEqual(await states.allTextContents(), ['离线', '离线'])
+  assert.equal(await people.first().getByText('未关联设备', { exact: false }).count(), 0)
+  await click('上线')
+  await click('刷新成员')
+  await p.locator('.lanPresence.on').waitFor()
+  assert.equal(await p.evaluate(() => window.calls.filter((c) => c.op === 'discover').length), 2)
+  await p.evaluate(() => {
+    const { peers } = window.deviceStatus
+    peers.push({
+      id: 'd'.repeat(64),
+      ip: null,
+      grant: { ...peers[0].grant, alias: '备用电脑', id: 'd'.repeat(64) },
+    })
+    peers.push({ id: 'e'.repeat(64), ip: '192.168.1.82', name: '录音室工作站' })
+  })
+  await p.locator('.lanSwitcher').waitFor()
+  assert.deepEqual(await states.allTextContents(), ['在线', '离线'])
+  assert.equal(await p.locator('.lanDevices button').count(), 1)
+  await click('备用电脑 · 离线')
+  await p.locator('.lanDetail h2').filter({ hasText: '备用电脑' }).waitFor()
+  await click('夏雨 · 资产 · 在线')
+  await p.locator('.lanDetail h2').filter({ hasText: '夏雨 · 资产' }).waitFor()
+  await p.getByText('已发送发现请求，成员列表会自动更新').waitFor({ state: 'hidden' })
+  await p.screenshot({ path: '.evidence/lan-members.png' })
+  await search.fill('备用电脑')
+  assert.equal(await people.count(), 1)
+  await search.fill('')
+  await p.evaluate(() => window.deviceStatus.peers.splice(1))
+  await p.locator('.lanSwitcher').waitFor({ state: 'hidden' })
   await click('发送文件')
   await click('对方的共享')
   await click('场景设计')
@@ -211,7 +260,7 @@ try {
   await p.locator('.memberStats').waitFor()
   assert.deepEqual(errors, [])
   console.log(
-    '局域网界面通过：多人邀请、批量直接添加、个人统计、上线、备注授权与撤销、关联、互传、目录、复制粘贴、拖放、回报及窄屏',
+    '局域网界面通过：在线离线名单、手动发现、搜索、设备切换、多人邀请、批量直接添加、个人统计、上线、备注授权与撤销、关联、互传、目录、复制粘贴、拖放、回报及窄屏',
   )
 } catch (e) {
   console.error(errors)
