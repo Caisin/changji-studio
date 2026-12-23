@@ -31,6 +31,13 @@ pub fn refresh(app: &AppHandle) {
 }
 pub fn setup(app: &mut tauri::App, home: PathBuf, store: Arc<Mutex<Store>>) -> Result<()> {
     let network = Lan::new(home, store).map_err(msg);
+    if let Err(reason) = &network {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_title(&format!(
+                "场记统筹 · 局域网初始化失败 (LAN initialization failed) · {reason}"
+            ));
+        }
+    }
     let show = MenuItem::with_id(app, "reveal", "打开场记统筹", true, None::<&str>)?;
     let toggle = MenuItem::with_id(
         app,

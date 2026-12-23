@@ -30,6 +30,10 @@ $exe = Join-Path $testDir "$base/场记统筹.exe"
 Assert-X86Gui $exe
 if ((Get-FileHash $exe).Hash -ne (Get-FileHash "$root/changji.exe").Hash) { throw 'Archive content mismatch' }
 # A real native startup test on Windows catches missing loader and runtime dependencies.
+$appRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)) 'studio.changji.desk'
+$lock = Join-Path $appRoot 'workspace.lock'
+$db = Join-Path $appRoot 'lan.sqlite3'
+$identity = Join-Path $appRoot 'lan-device.key'
 $process = Start-Process -FilePath $exe -PassThru
 try {
     for ($i=0; $i -lt 60; $i++) {
@@ -37,16 +41,17 @@ try {
         $process.Refresh()
         if ($process.HasExited) { throw "Exit during startup: $($process.ExitCode)" }
         if ($process.MainWindowHandle -ne 0 -and $process.MainWindowTitle -like '*场记统筹*') {
+            if ($process.MainWindowTitle -like '*LAN initialization failed*') { throw $process.MainWindowTitle }
+            if (-not ((Test-Path -LiteralPath $lock) -and (Test-Path -LiteralPath $db) -and (Test-Path -LiteralPath $identity))) { continue }
+            if ((Get-Item -LiteralPath $identity).Length -ne 64 -or (Get-Item -LiteralPath $db).Length -lt 512) { continue }
             Start-Sleep -Seconds 3
             $process.Refresh()
             if ($process.HasExited -or -not $process.Responding) { throw 'Window not responding' }
-            if (-not (Test-Path "$env:APPDATA/studio.changji.desk/lan.sqlite3") -or
-                -not (Test-Path "$env:APPDATA/studio.changji.desk/lan-device.key")) { throw 'LAN service did not initialize' }
             Write-Host 'Native window is responsive and LAN settings are initialized'
             return
         }
     }
-    throw 'Timed out waiting for the application window'
+    throw "Startup timed out. Window=$($process.MainWindowTitle) Lock=$(Test-Path -LiteralPath $lock) SQLite=$(Test-Path -LiteralPath $db) Identity=$(Test-Path -LiteralPath $identity)"
 } finally {
     if (-not $process.HasExited) {
         $null = $process.CloseMainWindow()

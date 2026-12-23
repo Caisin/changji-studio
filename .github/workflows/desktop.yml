@@ -69,7 +69,6 @@ jobs:
         run: |
           npm run tauri -- build --target i686-pc-windows-msvc --bundles nsis --ci -- --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/package-windows.ps1
       - name: Build and verify both Mac architectures
         if: runner.os == 'macOS'
         run: |
@@ -83,6 +82,10 @@ jobs:
           CHANGJI_TEST_CLIPBOARD: '1'
           CHANGJI_RUNNER_TYPE: ${{ runner.environment }}
         run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --target ${{ matrix.test_target }} --features tauri/custom-protocol
+      - name: Verify Windows installer and launch the portable app
+        if: runner.os == 'Windows' && !cancelled()
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
       - name: Upload verified packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
