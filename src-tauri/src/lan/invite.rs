@@ -290,7 +290,7 @@ impl Lan {
         }
         let title = text(project(&db, &invite.project)?, "title")?;
         self.event(format!("{name} 加入了「{title}」"));
-        Ok(json!({"name":cfg.name,"title":title}))
+        Ok(json!({"studio":self.studio_label(&cfg.name),"name":cfg.name,"title":title}))
     }
 
     pub fn board(&self, peer: &str, req: &Value, epoch: usize) -> Result<Value> {
@@ -415,14 +415,15 @@ impl Lan {
     }
 }
 
-pub fn listen(app: &tauri::AppHandle, net: &Arc<Lan>) {
+pub fn listen(app: &tauri::AppHandle) {
     let accept = {
-        let net = net.clone();
         let app = app.clone();
         move |urls: Vec<tauri::Url>| {
             for url in urls {
                 if parse(url.as_str()).is_ok() {
-                    net.access.lock().unwrap().pending = Some(url.to_string());
+                    if let Ok(net) = app.state::<App>().net() {
+                        net.access.lock().unwrap().pending = Some(url.to_string());
+                    }
                     tray::reveal(&app);
                 }
             }

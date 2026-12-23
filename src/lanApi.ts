@@ -1,3 +1,4 @@
+import { directory } from './studios'
 import { invoke } from '@tauri-apps/api/core'
 export type Grant = { id: string; alias: string; member: string; inbox: boolean; access: number }
 export type Peer = { id: string; name?: string; ip?: string; grant?: Grant }
@@ -23,7 +24,7 @@ export type Entry = {
   pinned?: boolean
 }
 export const command = <T = unknown>(op: string, payload: unknown = {}) =>
-  invoke<T>('network', { op, payload })
+  invoke<T>('network', { op, payload, studio: directory.active })
 export const fingerprint = (id: string) => id.slice(0, 16).toUpperCase().match(/.{4}/g)?.join(' ')
 export const size = (n: number) =>
   n < 1024

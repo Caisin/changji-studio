@@ -1,18 +1,19 @@
+import { directory, scoped } from './studios'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { type DB, type Source, empty, projectCode } from './model'
 export const native = isTauri()
 export type View = { db: DB | null; root: string; missing: string[]; warning?: string }
 export type Batch = { files: Source[]; skipped: number }
 export async function io<T = unknown>(op: string, payload: unknown = null): Promise<T> {
-  if (native) return invoke<T>('workspace', { op, payload })
+  if (native) return invoke<T>('workspace', { op, payload, studio: directory.active })
   if (op === 'save')
     localStorage.setItem(
-      'local-db',
+      scoped('local-db'),
       JSON.stringify({ ...(payload as DB), rev: (payload as DB).rev + 1 }),
     )
   if (op === 'load' || op === 'save')
     return {
-      db: JSON.parse(localStorage.getItem('local-db') || 'null'),
+      db: JSON.parse(localStorage.getItem(scoped('local-db')) || 'null'),
       root: '浏览器预览',
       missing: [],
     } as T

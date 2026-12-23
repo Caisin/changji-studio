@@ -1,0 +1,252 @@
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  Building2,
+  Check,
+  ChevronsUpDown,
+  Plus,
+  UserRoundPlus,
+  Users,
+  Radio,
+  UserRound,
+  X,
+} from 'lucide-react'
+import { activateStudio, directory } from './studios'
+import { command, type Status } from './lanApi'
+import { native } from './io'
+import './studios.css'
+type Controls = { status?: Status; refresh: () => Promise<void>; toast: (text: string) => void }
+export function MyStatus({ status, refresh, toast, fold = false }: Controls & { fold?: boolean }) {
+  const [busy, setBusy] = useState(false)
+  const on = !!status?.online
+  return (
+    <button
+      className="myStatus"
+      title={'我的状态 · ' + (on ? '在线，点击让所有本机工作室下线' : '离线，点击让所有本机工作室上线')}
+      aria-label={
+        on ? '我的状态：在线，点击让所有本机工作室下线' : '我的状态：离线，点击让所有本机工作室上线'
+      }
+      disabled={!status || busy}
+      onClick={async () => {
+        if (!status) return
+        setBusy(true)
+        try {
+          await command('profile', { name: status.name, online: !on })
+          await refresh()
+          toast(on ? '已下线，已停止局域网访问' : '已上线，局域网内可发现本机')
+        } catch (e) {
+          toast(String(e))
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      <span className="statusIcon">
+        <UserRound />
+        <i className={'lanDot ' + (on ? 'on' : '')} />
+      </span>
+      {!fold && (
+        <>
+          <span>
+            <b>{status?.name || '本机'}</b>
+            <small>我的状态 · {busy ? '切换中' : on ? '在线' : '离线'}</small>
+          </span>
+          <Radio />
+        </>
+      )}
+    </button>
+  )
+}
+export function StudioMenu({
+  status,
+  toast,
+  example,
+  fold,
+  joined,
+  host,
+  onJoin,
+  onLocal,
+  disabled,
+}: {
+  status?: Status
+  toast: (t: string) => void
+  example: boolean
+  fold: boolean
+  joined: boolean
+  host: string
+  onJoin: (id: string) => void
+  onLocal: (sample: boolean) => void
+  disabled: boolean
+}) {
+  const [open, toggle] = useState(false),
+    [creating, create] = useState(false),
+    [name, rename] = useState(''),
+    [busy, working] = useState(false),
+    [error, fail] = useState('')
+  const ref = useRef<HTMLDivElement>(null)
+  const local = directory.rows.find((r) => r.id === directory.active)!
+  const hosts = status?.hosts ?? []
+  const current = hosts.find((h) => h.id === host) ?? hosts[0]
+  const title = joined ? current?.name || '协作项目' : example ? '示例工作室' : local.name
+  const role = joined ? (current ? '协作者' : '尚未加入工作室') : example ? '示例' : '管理员'
+  useEffect(() => {
+    function close(e: MouseEvent) {
+      if (!ref.current?.contains(e.target as Node)) toggle(false)
+    }
+    function esc(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        toggle(false)
+        create(false)
+      }
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', esc)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', esc)
+    }
+  }, [])
+  async function change(op: 'open' | 'create', target: string) {
+    if (disabled || busy) return
+    working(true)
+    try {
+      await activateStudio(op, target)
+    } catch (e) {
+      working(false)
+      if (creating) fail(String(e))
+      else toast(String(e))
+    }
+  }
+  return (
+    <div className="switch studioSwitch" ref={ref}>
+      <button
+        className="space"
+        aria-label={'切换工作室 · ' + title + ' · ' + role}
+        aria-expanded={open}
+        disabled={disabled || busy}
+        onClick={() => toggle(!open)}
+      >
+        <span>
+          <Building2 />
+        </span>
+        {!fold && (
+          <>
+            <div className="spaceText">
+              <b>{title}</b>
+              <small>{role}</small>
+            </div>
+            <ChevronsUpDown />
+          </>
+        )}
+      </button>
+      {open && (
+        <div className="popover studioPopover" onClick={() => toggle(false)}>
+          <small>本机工作室</small>
+          {directory.rows.map((row) => (
+            <button
+              key={row.id}
+              onClick={() => (row.id === local.id ? onLocal(false) : change('open', row.id))}
+            >
+              <Building2 />
+              <b>{row.name}</b>
+              <small>管理员</small>
+              {!joined && !example && row.id === local.id && <Check />}
+            </button>
+          ))}
+          <button
+            className="addStudio"
+            onClick={() => {
+              rename('')
+              fail('')
+              create(true)
+            }}
+          >
+            <Plus />
+            新建工作室
+          </button>
+          {native && (
+            <>
+              <small>我加入的工作室</small>
+              {hosts.map((h) => (
+                <button
+                  key={h.id}
+                  title={h.name + ' · ' + h.id.slice(0, 8)}
+                  onClick={() => onJoin(h.id)}
+                >
+                  <Users />
+                  <b>{h.name}</b>
+                  <small>协作者</small>
+                  {joined && current?.id === h.id && <Check />}
+                </button>
+              ))}
+              <button className="addStudio" onClick={() => onJoin('')}>
+                <UserRoundPlus />
+                通过邀请加入
+              </button>
+            </>
+          )}
+          <button className="studioDemo" onClick={() => onLocal(true)}>
+            <Users />
+            示例工作室{example && !joined && <Check />}
+          </button>
+          {status?.online && <p>所有本机工作室在线。切换不影响成员协作。</p>}
+        </div>
+      )}
+      {creating &&
+        createPortal(
+          <div className="shade">
+            <form
+              role="dialog"
+              aria-label="新建工作室"
+              className="modal studioCreate"
+              onSubmit={(e) => {
+                e.preventDefault()
+                change('create', name.trim())
+              }}
+            >
+              <div className="bar">
+                <h2>新建工作室</h2>
+                <button className="icon" type="button" onClick={() => create(false)}>
+                  <X />
+                </button>
+              </div>
+              <div className="body">
+                <label>
+                  工作室名称
+                  <input
+                    required
+                    autoFocus
+                    maxLength={32}
+                    placeholder="例如 海岸制作组"
+                    value={name}
+                    onChange={(e) => {
+                      rename(e.target.value)
+                      fail('')
+                    }}
+                  />
+                </label>
+                <p>
+                  你将成为管理员。项目、成员、备份和共享权限独立保存。
+                  {status?.online ? '新工作室随本机上线，已有协作保持在线。' : ''}
+                </p>
+                {error && (
+                  <p role="alert" className="red">
+                    {error}
+                  </p>
+                )}
+              </div>
+              <footer>
+                <button type="button" className="btn" onClick={() => create(false)} disabled={busy}>
+                  取消
+                </button>
+                <button className="btn primary" disabled={busy || !name.trim()}>
+                  创建并进入
+                </button>
+              </footer>
+            </form>
+          </div>,
+          document.body,
+        )}
+    </div>
+  )
+}

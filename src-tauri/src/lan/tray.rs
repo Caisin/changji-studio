@@ -5,7 +5,7 @@ use tauri::{
     AppHandle,
 };
 
-pub struct Service(pub Response<Arc<Lan>>, MenuItem<tauri::Wry>);
+struct Service(MenuItem<tauri::Wry>);
 pub fn reveal(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -15,8 +15,10 @@ pub fn reveal(app: &AppHandle) {
 }
 pub fn refresh(app: &AppHandle) {
     let state = app.state::<Service>();
-    let on = state.0.as_ref().is_ok_and(|n| n.online());
-    let _ = state.1.set_text(if on {
+    let net = app.state::<App>().primary();
+    let on = net.as_ref().is_ok_and(|n| n.online());
+    let _ = state.0.set_enabled(net.is_ok());
+    let _ = state.0.set_text(if on {
         "局域网在线 · 下线"
     } else {
         "局域网离线 · 上线"
@@ -29,8 +31,8 @@ pub fn refresh(app: &AppHandle) {
         }));
     }
 }
-pub fn setup(app: &mut tauri::App, home: PathBuf, store: Arc<Mutex<Store>>) -> Result<()> {
-    let network = Lan::new(home, store).map_err(msg);
+pub fn setup(app: &mut tauri::App) -> Result<()> {
+    let network = app.state::<App>().primary();
     if let Err(reason) = &network {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.set_title(&format!(
@@ -49,20 +51,12 @@ pub fn setup(app: &mut tauri::App, home: PathBuf, store: Arc<Mutex<Store>>) -> R
     let quit = MenuItem::with_id(app, "exit", "退出场记统筹", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &toggle, &quit])?;
     if let Ok(net) = &network {
-        super::invite::listen(app.handle(), net);
-        let (name, resume) = {
-            let mut cfg = net.config.lock().unwrap();
-            let old = cfg.online;
-            cfg.online = false;
-            (cfg.name.clone(), old)
-        };
-        if resume {
-            if let Err(e) = net.profile(&name, true) {
-                net.event(format!("上线失败 · {e}"));
-            }
+        if let Err(e) = net.resume() {
+            net.event(format!("上线失败 · {e}"));
         }
     }
-    app.manage(Service(network, toggle));
+    app.manage(Service(toggle));
+    super::invite::listen(app.handle());
     TrayIconBuilder::with_id("studio")
         .icon(app.default_window_icon().context("缺少应用图标")?.clone())
         .menu(&menu)
@@ -71,7 +65,7 @@ pub fn setup(app: &mut tauri::App, home: PathBuf, store: Arc<Mutex<Store>>) -> R
             "toggle" => {
                 let app = app.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    if let Ok(net) = &app.state::<Service>().0 {
+                    if let Ok(net) = app.state::<App>().primary() {
                         let name = net.config.lock().unwrap().name.clone();
                         if let Err(e) = net.profile(&name, !net.online()) {
                             net.event(format!("切换状态失败 · {e}"));
@@ -103,8 +97,8 @@ pub fn setup(app: &mut tauri::App, home: PathBuf, store: Arc<Mutex<Store>>) -> R
 pub fn close(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         if window
-            .state::<Service>()
-            .0
+            .state::<App>()
+            .primary()
             .as_ref()
             .is_ok_and(|net| net.online())
         {

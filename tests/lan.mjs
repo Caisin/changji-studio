@@ -71,7 +71,16 @@ try {
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback: () => 1,
-      invoke: async (cmd, { op, payload } = {}) => {
+      invoke: async (cmd, { op, payload, studio } = {}) => {
+        if (cmd === 'studios')
+          return {
+            active: 'main',
+            rows: [
+              { id: 'main', name: '我的工作室' },
+              { id: 'second', name: '晨星制作' },
+            ],
+          }
+        if (['workspace', 'network'].includes(cmd) && studio !== 'main') throw Error('工作室标识缺失')
         if (cmd === 'workspace') return { db, root: '临时工作室', missing: [] }
         if (cmd !== 'network') return 1
         calls.push({ op, payload })
@@ -102,7 +111,7 @@ try {
           case 'invites':
             return roster
           case 'join':
-            status.hosts = [peer]
+            status.hosts = [{ ...peer, name: '海岸制作工作室' }]
             status.pending = null
             return { id: peer.id, title: '烟雨长河' }
           case 'resume':
@@ -282,11 +291,7 @@ try {
   await p.screenshot({ path: '.evidence/lan-share.png' })
   await p.setViewportSize({ width: 1000, height: 680 })
   assert.equal(await p.locator('.scroll').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), true)
-  await click('我的协作任务')
-  await click('回报进度')
-  await p.locator('.lanTask textarea').fill('已核对')
-  await p.locator('.lanTask input').check()
-  await click('同步进度')
+  assert.equal(await p.getByText('我的协作任务').count(), 0)
   await click('备注与授权')
   await click('撤销全部权限')
   const calls = await p.evaluate(() => window.calls)
@@ -296,8 +301,6 @@ try {
   assert.equal(grants[1].payload.member, '')
   assert.equal(grants[1].payload.inbox, false)
   assert.deepEqual(calls.find((c) => c.op === 'paste').payload.path, ['场景设计'])
-  assert.equal(calls.find((c) => c.op === 'report').payload.done, true)
-  assert.equal(calls.find((c) => c.op === 'report').payload.rev, 4)
   assert.ok(calls.some((c) => c.op === 'send'))
   await p.setViewportSize({ width: 1260, height: 870 })
   await p.locator('.nav').filter({ hasText: '剧本池' }).click()
@@ -332,16 +335,49 @@ try {
       ),
     ),
   )
+  await p.locator('.myStatus').filter({ hasText: '在线' }).waitFor()
+  await p.locator('.studioSwitch .space').filter({ hasText: '协作者' }).waitFor()
+  await p.getByText('已加入「烟雨长河」').waitFor({ state: 'hidden' })
   await p.screenshot({ path: '.evidence/lan-member.png' })
+  await p.locator('.studioSwitch .space').click()
+  await p
+    .locator('.studioPopover button')
+    .filter({ hasText: '海岸制作工作室' })
+    .filter({ hasText: '协作者' })
+    .waitFor()
+  assert.equal(await p.locator('.studioPopover button').filter({ hasText: '管理员' }).count(), 2)
+  await p.getByText('所有本机工作室在线。切换不影响成员协作。').waitFor()
+  await p.screenshot({ path: '.evidence/studio-switch.png' })
+  await p.keyboard.press('Escape')
+  await p.locator('.sharedProject').first().click()
+  await click('显示全部任务')
+  await click('回报进度')
+  await p.locator('.lanTask textarea').fill('已核对')
+  await p.locator('.lanTask input').check()
+  await click('同步进度')
+  const report = await p.evaluate(() => window.calls.find((c) => c.op === 'report'))
+  assert.equal(report.payload.done, true)
+  assert.equal(report.payload.rev, 4)
   assert.match(await p.locator('.sharedProject').innerText(), /AIGC321/)
   await click('共享文件')
   await p.getByText('分镜表.xlsx', { exact: true }).waitFor()
   assert.equal(await p.getByText('我的共享', { exact: true }).count(), 0)
-  await click('返回项目')
+  await p.locator('.studioSwitch .space').click()
+  await p.locator('.studioPopover button').filter({ hasText: '通过邀请加入' }).click()
+  await p.getByLabel('邀请链接', { exact: true }).waitFor()
+  await click('共享文件')
+  await p.locator('.studioSwitch .space').click()
+  await p.locator('.studioPopover button').filter({ hasText: '海岸制作工作室' }).click()
   await p.locator('.memberStats').waitFor()
+  assert.equal(await p.locator('.joinBox').count(), 0)
   await click('返回本机工作室')
   await p.getByText('我的本机项目', { exact: true }).first().waitFor()
-  await click('我加入的项目')
+  await p.locator('.studioSwitch .space').filter({ hasText: '管理员' }).waitFor()
+  await p.locator('.myStatus').click()
+  await p.locator('.myStatus').filter({ hasText: '离线' }).waitFor()
+  await p.locator('.myStatus').click()
+  await p.locator('.myStatus').filter({ hasText: '在线' }).waitFor()
+  await click('协作项目')
   await p.locator('.memberStats').waitFor()
   assert.deepEqual(errors, [])
   console.log(

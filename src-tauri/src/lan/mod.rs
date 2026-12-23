@@ -4,7 +4,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{
         atomic::{AtomicUsize, Ordering::SeqCst},
-        Arc,
+        Arc, Weak,
     },
     thread,
     time::{Duration, Instant},
@@ -13,11 +13,13 @@ use wire::{Channel, Identity};
 pub mod client;
 mod config;
 mod files;
+mod hub;
+pub(crate) use hub::Hub;
 mod invite;
 mod sharing;
 mod tray;
 mod wire;
-pub use tray::{close, reveal, setup};
+pub use tray::{close, refresh, reveal, setup};
 const PORT: u16 = 46271;
 const TTL: u64 = 14;
 struct Seen {
@@ -28,7 +30,9 @@ struct Seen {
 pub struct Lan {
     #[cfg(test)]
     test_port: AtomicUsize,
+    pub(crate) hub: Arc<Hub>,
     home: PathBuf,
+    studio: String,
     key: Identity,
     config: Mutex<Settings>,
     access: Mutex<invite::Access>,
@@ -36,7 +40,7 @@ pub struct Lan {
     store: Arc<Mutex<Store>>,
     peers: Mutex<HashMap<String, Seen>>,
     epoch: AtomicUsize,
-    active: AtomicUsize,
+    routes: Mutex<HashSet<String>>,
     changes: AtomicUsize,
     events: Mutex<Vec<String>>,
     progress: Mutex<Value>,
@@ -67,6 +71,7 @@ fn interfaces() -> Vec<(Ipv4Addr, Ipv4Addr)> {
         })
         .collect()
 }
+#[cfg(not(test))]
 fn broadcasts() -> HashSet<Ipv4Addr> {
     interfaces()
         .into_iter()
@@ -75,26 +80,50 @@ fn broadcasts() -> HashSet<Ipv4Addr> {
         .collect()
 }
 impl Lan {
+    #[cfg(test)]
     fn new(home: PathBuf, store: Arc<Mutex<Store>>) -> Result<Arc<Self>> {
-        let config = tauri::async_runtime::block_on(Settings::open(&home))?;
-        Ok(Arc::new(Self {
+        Self::for_studio(home, store, "我的工作室".into(), Arc::new(Hub::default()))
+    }
+    pub(crate) fn for_studio(
+        home: PathBuf,
+        store: Arc<Mutex<Store>>,
+        studio: String,
+        hub: Arc<Hub>,
+    ) -> Result<Arc<Self>> {
+        let mut config = tauri::async_runtime::block_on(Settings::open(&home))?;
+        let mut nodes = hub.nodes.lock().unwrap();
+        let primary = nodes.first().and_then(Weak::upgrade);
+        let mut epoch = 0;
+        if let Some(main) = primary {
+            if config.name == "未命名设备" {
+                config.name.clone_from(&studio);
+            }
+            config.online = main.online();
+            epoch = main.epoch.load(SeqCst);
+        }
+        let net = Arc::new(Self {
+            hub: hub.clone(),
             #[cfg(test)]
             test_port: AtomicUsize::new(PORT as usize),
             key: Identity::load(&home)?,
             access: Mutex::new(invite::Access::open(&home)?),
             sharing: Mutex::new(sharing::Sharing::open(&home)?),
             home,
+            studio,
             store,
             config: Mutex::new(config),
             peers: Mutex::new(HashMap::new()),
-            epoch: AtomicUsize::new(0),
-            active: AtomicUsize::new(0),
+            epoch: AtomicUsize::new(epoch),
+            routes: Mutex::new(HashSet::new()),
             changes: AtomicUsize::new(0),
             events: Mutex::new(vec![]),
             progress: Mutex::new(Value::Null),
             file_lock: Mutex::new(()),
             outgoing: Mutex::new(()),
-        }))
+        });
+        nodes.retain(|w| w.strong_count() > 0);
+        nodes.push(Arc::downgrade(&net));
+        Ok(net)
     }
     fn event(&self, s: String) {
         let mut items = self.events.lock().unwrap();
@@ -129,7 +158,14 @@ impl Lan {
         );
         Ok(())
     }
-    fn status(&self) -> Value {
+    fn studio_label(&self, device: &str) -> String {
+        if self.studio == "我的工作室" {
+            format!("{}的工作室", device.chars().take(35).collect::<String>())
+        } else {
+            self.studio.clone()
+        }
+    }
+    pub(crate) fn status(&self) -> Value {
         let access = self.access.lock().unwrap();
         let config = self.config.lock().unwrap();
         let seen = self.peers.lock().unwrap();
@@ -150,44 +186,12 @@ impl Lan {
         json!({"pending":access.pending,"hosts":access.hosts.values().collect::<Vec<_>>(),"id":self.key.id,"name":config.name,"online":config.online,"ips":interfaces().into_iter().map(|v|v.0).collect::<Vec<_>>(),
         "peers":peers,"events":*self.events.lock().unwrap(),"progress":*self.progress.lock().unwrap(),"changes":self.changes.load(SeqCst)})
     }
-    fn profile(self: &Arc<Self>, name: &str, online: bool) -> Result<()> {
-        let name = short(name)?;
-        ensure!(!name.is_empty(), "请填写本机名称");
-        let mut cfg = self.config.lock().unwrap();
-        if !online {
-            self.epoch.fetch_add(1, SeqCst);
-            self.peers.lock().unwrap().clear();
-            cfg.online = false;
-            return cfg.set(name, false);
-        }
-        if cfg.online {
-            return cfg.set(name, true);
-        }
-        let addr = (Ipv4Addr::UNSPECIFIED, PORT);
-        let mut sockets = None;
-        for _ in 0..6 {
-            if let (Ok(t), Ok(u)) = (TcpListener::bind(addr), UdpSocket::bind(addr)) {
-                sockets = Some((t, u));
-                break;
-            }
-            thread::sleep(Duration::from_millis(60));
-        }
-        let (listener, udp) =
-            sockets.context("无法开启局域网，请检查 TCP 和 UDP 46271 端口是否已占用")?;
-        udp.set_broadcast(true)?;
-        udp.set_nonblocking(true)?;
-        listener.set_nonblocking(true)?;
-        cfg.set(name, true)?;
-        let epoch = self.epoch.fetch_add(1, SeqCst) + 1;
-        let server = self.clone();
-        thread::spawn(move || server.listen(listener, udp, epoch));
-        Ok(())
-    }
     fn announcement(&self, discover: bool) -> Result<String> {
+        let routed = self.hub.is_secondary(&self.key.id);
         let cfg = self.config.lock().unwrap();
         ensure!(cfg.online, "请先上线再发现成员");
         Ok(
-            json!({"protocol":"changji-1","id":self.key.id,"name":cfg.name,"discover":discover})
+            json!({"protocol":"changji-1","id":self.key.id,"name":cfg.name,"discover":discover,"routed":routed})
                 .to_string(),
         )
     }
@@ -209,59 +213,12 @@ impl Lan {
     fn beacon(&self, ip: Ipv4Addr, buf: &[u8]) -> Result<bool> {
         let v: Value = serde_json::from_slice(buf)?;
         ensure!(v["protocol"] == "changji-1");
-        self.remember(ip, text(&v, "id")?, text(&v, "name")?)?;
-        Ok(v["discover"] == true)
-    }
-    fn listen(self: Arc<Self>, listener: TcpListener, udp: UdpSocket, epoch: usize) {
-        let mut due = Instant::now();
-        let mut replied = HashSet::new();
-        let mut reset = Instant::now();
-        while self.epoch.load(SeqCst) == epoch {
-            if Instant::now() >= due {
-                let Ok(data) = self.announcement(false) else {
-                    break;
-                };
-                for ip in broadcasts() {
-                    let _ = udp.send_to(data.as_bytes(), (ip, PORT));
-                }
-                due = Instant::now() + Duration::from_secs(3);
-            }
-            if reset.elapsed() >= Duration::from_secs(1) {
-                replied.clear();
-                reset = Instant::now();
-            }
-            let mut buf = [0; 1024];
-            for _ in 0..32 {
-                let Ok((size, addr)) = udp.recv_from(&mut buf) else {
-                    break;
-                };
-                if let IpAddr::V4(ip) = addr.ip() {
-                    // Reply to the fixed listener, never to the sender's ephemeral port.
-                    if self.beacon(ip, &buf[..size]).unwrap_or(false) && replied.insert(ip) {
-                        if let Ok(data) = self.announcement(false) {
-                            let _ = udp.send_to(data.as_bytes(), (ip, PORT));
-                        }
-                    }
-                }
-            }
-            if let Ok((tcp, addr)) = listener.accept() {
-                if let IpAddr::V4(ip) = addr.ip() {
-                    if local(ip) && self.active.load(SeqCst) < 12 {
-                        let net = self.clone();
-                        net.active.fetch_add(1, SeqCst);
-                        thread::spawn(move || {
-                            if let Ok(mut ch) = Channel::start(tcp, &net.key, false) {
-                                if let Err(e) = net.serve(&mut ch, ip, epoch) {
-                                    let _ = ch.send(json!({"error":e.to_string()}));
-                                }
-                            }
-                            net.active.fetch_sub(1, SeqCst);
-                        });
-                    }
-                }
-            }
-            thread::sleep(Duration::from_millis(45));
+        let id = text(&v, "id")?;
+        self.remember(ip, id, text(&v, "name")?)?;
+        if v["routed"] == true {
+            self.remember_route(id);
         }
+        Ok(v["discover"] == true)
     }
     fn serve(&self, ch: &mut Channel, ip: Ipv4Addr, epoch: usize) -> Result<()> {
         let req = ch.recv()?;
@@ -288,7 +245,7 @@ impl Lan {
                 Some(c) => self.viewer(c)?.root(),
                 None => 0,
             };
-            return ch.send(json!({"name":name,"access":level,"inbox":inbox,"tasks":has}));
+            return ch.send(json!({"studio":self.studio_label(&name),"name":name,"access":level,"inbox":inbox,"tasks":has}));
         }
         if op == "join" {
             return ch.send(self.redeem(&peer, ip, &req)?);

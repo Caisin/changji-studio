@@ -507,3 +507,100 @@ fn sharing_rules_persist_and_require_current_members() -> Result<()> {
     assert_eq!(a.viewer(c)?.root(), 2);
     Ok(())
 }
+
+#[test]
+fn studio_switch_keeps_authenticated_reports_live_and_isolated() -> Result<()> {
+    let (home, mut store, mut db, _) = crate::tests::fixture()?;
+    db["projects"][0]["dir"] = json!("d0");
+    db["projects"][0]["stage"] = json!("active");
+    db["members"] = json!([{"id":"m1","name":"夏雨","group":"a0"}]);
+    db["tasks"] = json!([{"id":"t1","assignee":"m1","pid":"p1","group":"a0","day":"2026-02-09","done":false,"notes":"原始"}]);
+    store.commit(db.clone(), None, None)?;
+    let open = || {
+        App::open(
+            home.path().into(),
+            File::create(home.path().join("test.lock"))?,
+        )
+    };
+    let app = open()?;
+    let a = app.primary().unwrap();
+    let client_dir = tempfile::tempdir()?;
+    let client = node(client_dir.path())?;
+    client.config.lock().unwrap().online = true;
+    let authorize = |net: &Lan| -> Result<()> {
+        net.config.lock().unwrap().save(Contact {
+            id: client.key.id.clone(),
+            alias: "小夏".into(),
+            member: "m1".into(),
+            access: 0,
+            inbox: false,
+        })?;
+        net.invite_action("add_members", &json!({"pid":"p1","members":["m1"]}))?;
+        Ok(())
+    };
+    authorize(&a)?;
+    a.profile("主机", true)?;
+    client.test_port.store(a.test_port.load(SeqCst), SeqCst);
+    let first = client.action("probe", json!({"ip":"127.0.0.1"}), vec![])?;
+    assert_eq!(first["id"], a.key.id);
+    let tasks = |id: &str| client.action("tasks", json!({"id":id}), vec![]);
+    let report = |id: &str, rev: &Value, note: &str| {
+        client.action(
+            "report",
+            json!({"id":id,"rev":rev,"task":"t1","notes":note,"done":true}),
+            vec![],
+        )
+    };
+    let board = tasks(&a.key.id)?;
+    let second = app.manage("create", "main", "海岸工作室")?;
+    let key = second.as_str().unwrap();
+    let b = app.net().unwrap();
+    assert!(a.online() && b.online());
+    db["projects"][0]["files"] = json!([]);
+    db["projects"][0]["title"] = json!("海岸");
+    b.store.lock().unwrap().commit(db, None, None)?;
+    // Identical local task and project IDs must never redirect a pending report.
+    report(&a.key.id, &board["rev"], "在后台完成甲")?;
+    assert_eq!(store.load()?.db["tasks"][0]["notes"], "在后台完成甲");
+    assert_eq!(
+        b.store.lock().unwrap().load()?.db["tasks"][0]["notes"],
+        "原始"
+    );
+    assert_eq!(tasks(&a.key.id)?["stats"]["completed"], 1);
+    client.remember(Ipv4Addr::LOCALHOST, &b.key.id, "海岸")?;
+    assert!(tasks(&b.key.id).is_err());
+    authorize(&b)?;
+    client.routes.lock().unwrap().clear();
+    let link = b.action("issue", json!({"pid":"p1","ip":"127.0.0.1"}), vec![])?;
+    let joined = client.action("join", json!({"link":link["link"]}), vec![])?;
+    assert_eq!(joined["studio"], "海岸工作室");
+    let next = tasks(&b.key.id)?;
+    assert_eq!(next["projects"][0]["title"], "海岸");
+    app.manage("open", key, "main")?;
+    report(&b.key.id, &next["rev"], "在后台完成乙")?;
+    assert_eq!(tasks(&b.key.id)?["stats"]["completed"], 1);
+    assert_eq!(store.load()?.db["tasks"][0]["notes"], "在后台完成甲");
+    app.manage("open", "main", key)?;
+    assert_eq!(
+        app.net().unwrap().store.lock().unwrap().load()?.db["tasks"][0]["notes"],
+        "在后台完成乙"
+    );
+    b.profile("海岸", false)?;
+    assert!(!a.online() && !b.online());
+    assert!(tasks(&a.key.id).is_err());
+    assert!(tasks(&b.key.id).is_err());
+    // Simulate startup with a secondary workspace selected and online previously enabled.
+    a.config.lock().unwrap().set("主机".into(), true)?;
+    drop(app);
+    let reopened = open()?;
+    let primary = reopened.primary().unwrap();
+    primary.resume()?;
+    client
+        .test_port
+        .store(primary.test_port.load(SeqCst), SeqCst);
+    assert_eq!(reopened.net().unwrap().key.id, b.key.id);
+    assert_eq!(tasks(&a.key.id)?["stats"]["completed"], 1);
+    assert_eq!(tasks(&b.key.id)?["stats"]["completed"], 1);
+    primary.profile("主机", false)?;
+    Ok(())
+}

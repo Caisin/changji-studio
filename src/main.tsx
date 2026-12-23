@@ -109,6 +109,9 @@ import {
 import { identify, projectCode } from './model'
 import type { Preview } from './interchange'
 import './style.css'
+import { StudioMenu, MyStatus } from './StudioMenu'
+import { loadDirectory, scoped } from './studios'
+import { command } from './lanApi'
 import { LanPage, useLan, ProjectInvite, MemberHome } from './Lan'
 
 const pages = {
@@ -216,7 +219,7 @@ function App() {
     [fold, setFold] = useState(false)
   const [memberFilter, filterMember] = useState('')
   const [clock, setClock] = useState(today)
-  const [watch, setWatch] = useState(() => localStorage.getItem('watch') === 'on')
+  const [watch, setWatch] = useState(() => localStorage.getItem(scoped('watch')) === 'on')
   const scroll = useRef<HTMLDivElement>(null)
   const now = clock
   function toast(s: string) {
@@ -276,7 +279,7 @@ function App() {
     apply(v)
     setClip(null)
     setWatch(false)
-    localStorage.setItem('watch', 'off')
+    localStorage.setItem(scoped('watch'), 'off')
     localStorage.setItem('mode', 'real')
     go('home')
     toast('已恢复备份，原工作室文件保留')
@@ -436,6 +439,12 @@ function App() {
     })
   }
   const lan = useLan()
+  const [hostId, setHost] = useState(() => localStorage.getItem(scoped('host-id')) || '')
+  const [memberView, setMemberView] = useState<'projects' | 'invite' | 'files'>('projects')
+  function selectHost(id: string) {
+    localStorage.setItem(scoped('host-id'), id)
+    setHost(id)
+  }
   const [memberMode, enterMember] = useState(
     () => native && localStorage.getItem('joined-mode') === 'on',
   )
@@ -445,7 +454,10 @@ function App() {
     setMenu('')
   }
   useEffect(() => {
-    if (lan.status?.pending) switchMode(true)
+    if (lan.status?.pending) {
+      setMemberView('invite')
+      switchMode(true)
+    }
   }, [lan.status?.pending])
   const lanPage = useRef(false)
   lanPage.current = page === 'lan' || memberMode
@@ -1593,7 +1605,7 @@ function App() {
                 '每 5 秒检查剧本池顶层，文件列表连续两次稳定后自动导入。',
                 watch ? '关闭自动接收' : '开启自动接收',
                 () => {
-                  localStorage.setItem('watch', watch ? 'off' : 'on')
+                  localStorage.setItem(scoped('watch'), watch ? 'off' : 'on')
                   setWatch(!watch)
                 },
               )}
@@ -2411,10 +2423,50 @@ function App() {
     )
   }
 
+  async function leaveJoined(sample?: boolean) {
+    if (lan.status?.pending) {
+      try {
+        await command('dismiss')
+        await lan.refresh()
+      } catch (err) {
+        toast(String(err))
+        return
+      }
+    }
+    switchMode(false)
+    setMemberView('projects')
+    if (sample !== undefined) await start(sample)
+  }
+  const switcher = (
+    <StudioMenu
+      status={lan.status}
+      toast={toast}
+      example={example}
+      fold={!memberMode && fold}
+      joined={memberMode}
+      host={hostId}
+      disabled={busy}
+      onJoin={(id) => {
+        if (id) selectHost(id)
+        setMemberView(id ? 'projects' : 'invite')
+        switchMode(true)
+      }}
+      onLocal={(sample) => leaveJoined(sample)}
+    />
+  )
+  const myStatus = native ? (
+    <MyStatus status={lan.status} refresh={lan.refresh} toast={toast} fold={!memberMode && fold} />
+  ) : null
   if (memberMode)
     return (
       <>
-        <MemberHome lan={lan} toast={toast} exit={() => switchMode(false)} />
+        <MemberHome
+          key={hostId}
+          {...{ lan, toast, switcher, myStatus, memberView, setMemberView }}
+          current={hostId}
+          select={selectHost}
+          exit={() => leaveJoined()}
+        />
         {note && (
           <div role="status" className="toast" onClick={() => notify('')}>
             {note}
@@ -2448,40 +2500,23 @@ function App() {
           </div>
           {!fold && <>场记统筹</>}
         </div>
-        <div className="switch">
-          <button
-            className="space"
-            onClick={(e) => {
-              e.stopPropagation()
-              setMenu(menu === 'space' ? '' : 'space')
-            }}
-          >
-            <span>
-              <Users />
-            </span>
-            {!fold && (
-              <>
-                <b>{example ? '示例工作室' : '我的工作室'}</b>
-                <ChevronsUpDown />
-              </>
-            )}
-          </button>
-          {menu === 'space' && (
-            <div className="popover">
-              <button onClick={() => start(false)}>
-                <HardDrive />
-                我的工作室{!example && <Check />}
-              </button>
-              <button onClick={() => start(true)}>
-                <Users />
-                示例工作室{example && <Check />}
-              </button>
-            </div>
-          )}
-        </div>
+        {switcher}
         <nav>
           <label>工作台</label>
           {nav('home')}
+          {native && (
+            <button
+              className="nav"
+              title="协作项目"
+              onClick={() => {
+                setMemberView('projects')
+                switchMode(true)
+              }}
+            >
+              <UserRoundPlus />
+              {!fold && '协作项目'}
+            </button>
+          )}
           {nav('pool')}
           {nav('active')}
           {nav('plan')}
@@ -2489,12 +2524,6 @@ function App() {
           {nav('a')}
           {nav('e')}
           {nav('lan')}
-          {native && (
-            <button className="nav" title="我加入的项目" onClick={() => switchMode(true)}>
-              <UserRoundPlus />
-              {!fold && '我加入的项目'}
-            </button>
-          )}
           <label>交付管理</label>
           {nav('film')}
           {nav('done')}
@@ -2505,6 +2534,7 @@ function App() {
           {nav('logs')}
           {nav('data')}
           {nav('settings')}
+          {myStatus}
         </div>
       </aside>
       <main>
@@ -2633,4 +2663,16 @@ function App() {
     </div>
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+const root = createRoot(document.getElementById('root')!)
+loadDirectory()
+  .then(() => root.render(<App />))
+  .catch((e) =>
+    root.render(
+      <div className="empty">
+        工作室加载失败 · {String(e)}
+        <button className="btn" onClick={() => location.reload()}>
+          重新加载
+        </button>
+      </div>,
+    ),
+  )

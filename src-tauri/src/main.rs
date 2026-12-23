@@ -17,6 +17,8 @@ use uuid::Uuid;
 mod lan;
 mod recovery;
 mod storage;
+mod studios;
+use studios::App;
 mod validation;
 type Response<T> = std::result::Result<T, String>;
 fn msg(e: anyhow::Error) -> String {
@@ -40,7 +42,7 @@ struct Store {
     home: PathBuf,
     pending: HashMap<String, PathBuf>,
 }
-struct App(std::sync::Arc<Mutex<Store>>, #[allow(dead_code)] File);
+
 fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key].as_str().ok_or_else(|| anyhow!("数据字段无效 {key}"))
 }
@@ -358,7 +360,12 @@ impl Store {
     }
 }
 #[tauri::command]
-async fn workspace(app: tauri::State<'_, App>, op: String, payload: Value) -> Response<Value> {
+async fn workspace(
+    app: tauri::State<'_, App>,
+    op: String,
+    payload: Value,
+    studio: String,
+) -> Response<Value> {
     let s = app.inner();
     let (op, chosen) = match op.as_str() {
         "ledger" => {
@@ -412,7 +419,9 @@ async fn workspace(app: tauri::State<'_, App>, op: String, payload: Value) -> Re
         return Ok(Value::Null);
     };
     (|| -> Result<Value> {
-        let mut store = s.0.lock().map_err(|_| anyhow!("数据锁错误"))?;
+        let session = s.current.read().map_err(|_| anyhow!("工作室锁异常"))?;
+        session.verify(&studio)?;
+        let mut store = session.store.lock().map_err(|_| anyhow!("数据锁错误"))?;
         match op {
             "ledger" => {
                 let f = &chosen[0];
@@ -548,16 +557,16 @@ fn main() {
             if lock.try_lock().is_err() {
                 return Err("场记统筹已在运行".into());
             }
-            let store = std::sync::Arc::new(Mutex::new(Store {
-                home: home.clone(),
-                pending: HashMap::new(),
-            }));
-            app.manage(App(store.clone(), lock));
-            lan::setup(app, home, store)?;
+            app.manage(App::open(home, lock)?);
+            lan::setup(app)?;
             Ok(())
         })
         .on_window_event(lan::close)
-        .invoke_handler(tauri::generate_handler![workspace, lan::client::network])
+        .invoke_handler(tauri::generate_handler![
+            workspace,
+            lan::client::network,
+            studios::studios
+        ])
         .run(tauri::generate_context!())
         .expect("场记统筹启动失败");
 }

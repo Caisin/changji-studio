@@ -5,6 +5,13 @@ fn path(v: &Value) -> Result<Vec<String>> {
     Ok(serde_json::from_value(v["path"].clone())?)
 }
 impl Lan {
+    pub(super) fn remember_route(&self, id: &str) {
+        let mut known = self.routes.lock().unwrap();
+        if known.len() >= 512 {
+            known.clear();
+        }
+        known.insert(id.into());
+    }
     fn connect(&self, ip: Ipv4Addr, expected: Option<&str>) -> Result<Channel> {
         ensure!(self.online() && local(ip), "请先上线并使用局域网 IPv4 地址");
         #[cfg(test)]
@@ -12,10 +19,29 @@ impl Lan {
         #[cfg(not(test))]
         let port = PORT;
         let addr = SocketAddr::from((ip, port));
-        let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(4))
-            .context("连接失败，请确认对方在线并允许局域网访问")?;
-        let ch = Channel::start(tcp, &self.key, true)?;
-        ensure!(ch.peer != self.key.id, "无法连接到自己");
+        let dial = |route: Option<&str>| -> Result<Channel> {
+            let mut tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(4))
+                .context("连接失败，请确认对方在线并允许局域网访问")?;
+            if let Some(target) = route {
+                ensure!(target.len() == 64 && target.bytes().all(|b| b.is_ascii_hexdigit()));
+                tcp.set_write_timeout(Some(Duration::from_secs(4)))?;
+                tcp.write_all(&[hub::ROUTE])?;
+                tcp.write_all(target.as_bytes())?;
+            }
+            Channel::start(tcp, &self.key, true)
+        };
+        let known = expected.filter(|id| self.routes.lock().unwrap().contains(*id));
+        let mut ch = dial(known)?;
+        // An invitation may arrive before discovery. Never send application
+        // data until the selected endpoint authenticates as the expected ID.
+        if let Some(target) = expected.filter(|id| known.is_none() && *id != ch.peer) {
+            drop(ch);
+            ch = dial(Some(target))?;
+            if ch.peer == target {
+                self.remember_route(target);
+            }
+        }
+        ensure!(!self.hub.local_id(&ch.peer), "无法连接到自己");
         ensure!(
             expected.is_none_or(|s| s == ch.peer),
             "设备标识已变化，请重新核对"
@@ -46,7 +72,11 @@ impl Lan {
             self.access.lock().unwrap().remember_host(
                 &ch.peer,
                 ip,
-                &short(text(&response, "name")?)?,
+                &short(
+                    response["studio"]
+                        .as_str()
+                        .unwrap_or(text(&response, "name")?),
+                )?,
             )?;
         }
         response["id"] = json!(ch.peer);
@@ -152,7 +182,7 @@ impl Lan {
             "dismiss" => self.access.lock().unwrap().pending = None,
             "join" => {
                 let (host, ip, token) = invite::parse(text(&v, "link")?)?;
-                ensure!(host != self.key.id, "不能加入自己创建的项目");
+                ensure!(!self.hub.local_id(host), "不能加入自己创建的项目");
                 let name = self.config.lock().unwrap().name.clone();
                 if !self.online() {
                     self.profile(&name, true)?;
@@ -164,7 +194,11 @@ impl Lan {
                 let host_name = short(text(&result, "name")?)?;
                 self.remember(ip, host, &host_name)?;
                 let mut access = self.access.lock().unwrap();
-                access.remember_host(host, ip, &host_name)?;
+                access.remember_host(
+                    host,
+                    ip,
+                    &short(result["studio"].as_str().unwrap_or(&host_name))?,
+                )?;
                 access.pending = None;
                 result["id"] = json!(host);
                 return Ok(result);
@@ -296,9 +330,12 @@ impl Lan {
 }
 
 #[tauri::command]
-pub async fn network(app: tauri::AppHandle, op: String, payload: Value) -> Response<Value> {
-    let state = app.state::<super::tray::Service>();
-    let net = state.0.as_ref().map_err(|e| e.clone())?.clone();
+pub async fn network(
+    app: tauri::AppHandle,
+    op: String,
+    payload: Value,
+    studio: String,
+) -> Response<Value> {
     let chosen = match op.as_str() {
         "send" | "put" => {
             rfd::AsyncFileDialog::new()
@@ -318,10 +355,19 @@ pub async fn network(app: tauri::AppHandle, op: String, payload: Value) -> Respo
     };
     let paths = chosen.iter().map(|f| f.path().to_owned()).collect();
     let profile = matches!(op.as_str(), "profile" | "join");
-    let result =
-        tauri::async_runtime::spawn_blocking(move || net.action(&op, payload, paths).map_err(msg))
-            .await
-            .map_err(|e| e.to_string())?;
+    let handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<App>();
+        let current = state
+            .current
+            .read()
+            .map_err(|_| "工作室锁异常".to_owned())?;
+        current.verify(&studio).map_err(msg)?;
+        let net = current.network.as_ref().map_err(|e| e.clone())?;
+        net.action(&op, payload, paths).map_err(msg)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     if profile {
         super::tray::refresh(&app);
     }

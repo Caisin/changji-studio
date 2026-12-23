@@ -1,0 +1,251 @@
+.studioSwitch .space {
+  padding: 8px;
+  gap: 8px;
+}
+.studioSwitch .space > span,
+.studioSwitch .space > svg {
+  flex-shrink: 0;
+}
+.studioSwitch .spaceText,
+.myStatus > span:nth-child(2),
+.hostNav > span:nth-child(2) {
+  display: grid;
+  min-width: 0;
+  text-align: left;
+  gap: 3px;
+}
+.studioSwitch b,
+.myStatus b,
+.collabApp .hostNav > span:nth-child(2) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studioSwitch .spaceText small,
+.myStatus small,
+.hostNav small {
+  font-size: 11px;
+}
+.studioSwitch .studioPopover {
+  width: 278px;
+  padding: 7px;
+  max-height: calc(100vh - 155px);
+  overflow: auto;
+}
+.studioPopover > small {
+  display: block;
+  margin: 10px 9px 4px;
+  font-size: 11px;
+}
+.studioPopover button {
+  gap: 9px;
+}
+.studioPopover button small {
+  font-size: 11px;
+  margin-left: auto;
+  white-space: nowrap;
+  color: #777489;
+}
+.studioPopover button b {
+  font-weight: 500;
+}
+.studioPopover button svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.studioPopover button svg:last-child,
+.studioPopover .addStudio {
+  color: var(--purple);
+}
+.studioPopover .studioDemo {
+  border-top: 1px solid var(--line);
+  margin-top: 5px;
+}
+.studioPopover p {
+  font-size: 11px;
+  padding: 5px 9px;
+}
+.studioCreate label {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+.studioCreate p {
+  margin-top: 14px;
+}
+.studioCreate footer {
+  gap: 10px;
+  justify-content: flex-end;
+}
+.myStatus {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  min-width: 0;
+  gap: 10px;
+  padding: 10px 7px 2px;
+  border-top: 1px solid var(--line);
+  margin-top: 6px;
+  font-size: 13px;
+}
+.myStatus > svg {
+  width: 16px;
+  margin-left: auto;
+  color: var(--purple);
+  flex-shrink: 0;
+}
+.myStatus:hover {
+  color: var(--purple);
+}
+.statusIcon {
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  position: relative;
+  border-radius: 50%;
+  background: #f0edff;
+  color: var(--purple);
+}
+.statusIcon .lanDot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  box-shadow: 0 0 0 2px white;
+}
+.fold .myStatus {
+  justify-content: center;
+}
+.collabApp .hostNav {
+  height: auto;
+  min-height: 50px;
+  justify-content: flex-start;
+}
+.collabApp .hostNav small {
+  background: transparent;
+  color: var(--dim);
+  margin: 0;
+  padding: 0;
+  font-weight: 400;
+  display: block;
+}
+.collabApp .selectedHost {
+  background: #f7f7fb;
+  color: var(--purple);
+}
+.collabApp .memberWrap {
+  padding: 25px 32px;
+  max-width: 1360px;
+  margin: auto;
+}
+.myIdentity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.myIdentity > svg {
+  width: 16px;
+}
+.studioRole {
+  font-size: 12px;
+  border-radius: 7px;
+  color: var(--purple);
+  background: #ece9ff;
+  padding: 5px 9px;
+}
+.collabApp h1 {
+  overflow-wrap: anywhere;
+  max-width: 60%;
+}
+.collabApp .memberStats {
+  margin-bottom: 20px;
+}
+.collabApp .memberStats > div {
+  background: #f6f7fa;
+}
+.collabApp .memberStats > div:first-child {
+  background: #eeecff;
+}
+.collabApp .memberStats > div:last-child {
+  background: #eaf8f3;
+  color: #128469;
+}
+.collabProjects {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(248px, 100%), 1fr));
+  gap: 12px;
+  max-height: 360px;
+  overflow: auto;
+}
+.collabProjects .sharedProject {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  align-items: center;
+}
+.collabProjects .sharedProject b,
+.collabProjects .sharedProject small {
+  grid-column: 1/-1;
+}
+.collabProjects .sharedProject b {
+  font-size: 16px;
+}
+.collabProjects .sharedProject:hover,
+.collabProjects .sharedProject[aria-pressed='true'] {
+  border-color: #a9a1f8;
+  background: #f8f7ff;
+}
+.projectCode {
+  font-size: 12px;
+  color: var(--purple);
+  font-weight: 550;
+}
+.collabApp .memberJobs {
+  margin: 10px 0 8px;
+  border-top: 1px solid var(--line);
+  margin-top: 22px;
+}
+.collabApp .joinBox {
+  border-color: #ddd9fd;
+}
+.collabApp .joinBox .lite {
+  margin-top: 8px;
+}
+@media (max-height: 925px) {
+  aside .nav {
+    height: 35px;
+    margin-bottom: 1px;
+  }
+  aside nav label {
+    margin: 13px 13px 5px;
+  }
+  aside .bottom .nav {
+    height: 31px;
+  }
+  aside .bottom {
+    padding: 7px 0 10px;
+  }
+  aside .brand {
+    height: 60px;
+  }
+}
+@media (max-height: 750px) {
+  aside .nav {
+    height: 31px;
+  }
+  aside nav label {
+    margin: 8px 13px 4px;
+  }
+  aside .bottom .nav {
+    height: 28px;
+  }
+  aside .brand {
+    height: 53px;
+  }
+}
