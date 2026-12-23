@@ -777,17 +777,36 @@ function PeerPanel({
     </>
   )
 }
-type InviteRow = { key: string; device: string; member: string; name: string; expires: number }
-
+type InviteRow = {
+  key: string
+  kind: 'member' | 'link' | 'device'
+  device: string
+  member: string
+  name: string
+  expires: number
+}
 export function ProjectInvite({ pid, db, lan, toast }: PageProps & { pid: string }) {
   const [opened, open] = useState(false),
-    [member, pick] = useState(''),
+    [members, pick] = useState<string[]>([]),
     [rows, list] = useState<InviteRow[]>([]),
     [link, show] = useState(''),
     [ip, address] = useState(''),
-    [busy, working] = useState(false)
+    [busy, working] = useState(false),
+    [query, search] = useState('')
   const info = lan.status
   const addr = ip || info?.ips[0] || ''
+  const assigned = new Set(rows.filter((r) => r.kind === 'member').map((r) => r.member))
+  const visible = db.members.filter((m) =>
+    (groupName(db, m.group) + m.name).toLowerCase().includes(query.trim().toLowerCase()),
+  )
+  const memberLabel = (id: string) => {
+    const m = db.members.find((x) => x.id === id)
+    return m ? groupName(db, m.group) + ' · ' + m.name : '成员已删除'
+  }
+  function connection(id: string) {
+    const contacts = info?.peers.filter((p) => p.grant?.member === id) ?? []
+    return contacts.some((p) => p.ip) ? '在线' : contacts.length ? '离线' : '待关联设备'
+  }
   const refresh = async () => list(await command<InviteRow[]>('invites', { pid }))
   useEffect(() => {
     if (!opened) return
@@ -803,23 +822,29 @@ export function ProjectInvite({ pid, db, lan, toast }: PageProps & { pid: string
       clearInterval(timer)
     }
   }, [pid, opened])
-  async function issue() {
-    if (!info || busy) return
+  async function run(fn: () => Promise<void>) {
+    if (busy) return
     working(true)
     try {
-      if (!info.online) {
-        await command('profile', { name: info.name, online: true })
-        await lan.refresh()
-      }
-      const result = await command<{ copied: boolean; link: string }>('issue', { pid, ip: addr, member })
-      show(result.link)
-      toast(result.copied ? '链接已复制，仅可由一台设备领取' : '请选中链接，手动复制')
+      await fn()
       await refresh()
     } catch (e) {
       toast(String(e))
     } finally {
       working(false)
     }
+  }
+  function issue() {
+    if (!info) return
+    run(async () => {
+      if (!info.online) {
+        await command('profile', { name: info.name, online: true })
+        await lan.refresh()
+      }
+      const result = await command<{ copied: boolean; link: string }>('issue', { pid, ip: addr })
+      show(result.link)
+      toast(result.copied ? '多人分享链接已复制' : '请选中链接，手动复制')
+    })
   }
   if (!native) return null
   return (
@@ -836,21 +861,59 @@ export function ProjectInvite({ pid, db, lan, toast }: PageProps & { pid: string
       {opened && (
         <>
           <div className="lanLine">
-            <select
-              aria-label="邀请成员身份"
-              value={member}
-              onChange={(e) => {
-                pick(e.target.value)
-                show('')
+            <b>直接添加</b>
+            <input
+              aria-label="搜索分组或成员"
+              placeholder="搜索分组或成员"
+              value={query}
+              onChange={(e) => search(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.preventDefault()
               }}
+            />
+            <div className="spacer" />
+            <button
+              type="button"
+              className="btn primary"
+              disabled={!members.length || busy}
+              onClick={() =>
+                run(async () => {
+                  await command('add_members', { pid, members })
+                  toast('已添加 ' + members.length + ' 位项目成员')
+                  pick([])
+                  search('')
+                })
+              }
             >
-              <option value="">按设备关联成员，未关联时仅看项目</option>
-              {db.members.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {groupName(db, m.group)} · {m.name}
-                </option>
-              ))}
-            </select>
+              <Check />
+              添加所选{members.length ? ' · ' + members.length : ''}
+            </button>
+          </div>
+          <div className="inviteRoster">
+            {visible.map((m) => (
+              <label key={m.id}>
+                <input
+                  type="checkbox"
+                  disabled={assigned.has(m.id) || busy}
+                  checked={assigned.has(m.id) || members.includes(m.id)}
+                  onChange={(e) =>
+                    pick(e.target.checked ? [...members, m.id] : members.filter((v) => v !== m.id))
+                  }
+                />
+                <span>{memberLabel(m.id)}</span>
+                <small>{assigned.has(m.id) ? '已添加' : connection(m.id)}</small>
+              </label>
+            ))}
+            {!visible.length && (
+              <p>
+                {db.members.length ? '未找到匹配的成员' : '可先在工作室设置中添加资产组或剪辑组成员。'}
+              </p>
+            )}
+          </div>
+          <p>离线成员也可以直接添加。已关联设备下次上线即可查看，未关联时请在「局域网协作」绑定设备。</p>
+          <div className="lanLine passRow">
+            <b>多人邀请链接</b>
+            <div className="spacer" />
             {(info?.ips.length ?? 0) > 1 && (
               <select aria-label="本机局域网地址" value={addr} onChange={(e) => address(e.target.value)}>
                 {info?.ips.map((i) => (
@@ -858,7 +921,7 @@ export function ProjectInvite({ pid, db, lan, toast }: PageProps & { pid: string
                 ))}
               </select>
             )}
-            <button type="button" className="btn primary" disabled={!addr || busy} onClick={issue}>
+            <button type="button" className="btn" disabled={!addr || busy} onClick={issue}>
               <Copy />
               {info?.online ? '复制分享链接' : '上线并复制分享链接'}
             </button>
@@ -866,8 +929,8 @@ export function ProjectInvite({ pid, db, lan, toast }: PageProps & { pid: string
           <p>
             {lan.error ||
               (!addr
-                ? '请连接到局域网后重试。'
-                : '链接 24 小时内有效，首次加入后绑定设备。请私下发给指定成员。加入不会授予文件权限。')}
+                ? '连接局域网后可以生成链接。'
+                : '同一条链接 24 小时内可供多人加入。停用链接不影响已加入成员。文件权限需另行设置。')}
           </p>
           {link && (
             <input
@@ -880,32 +943,30 @@ export function ProjectInvite({ pid, db, lan, toast }: PageProps & { pid: string
           )}
           {rows.map((r) => (
             <div key={r.key} className="lanLine passRow">
-              <b>{r.device ? r.name : '待加入'}</b>
+              <b>
+                {r.kind === 'member' ? memberLabel(r.member) : r.kind === 'device' ? r.name : '多人链接'}
+              </b>
               <small>
-                {r.member
-                  ? db.members.find((m) => m.id === r.member)?.name || '成员已删除'
-                  : '按设备关联'}{' '}
-                ·{' '}
-                {r.device
-                  ? fingerprint(r.device)
-                  : new Date(r.expires * 1000).toLocaleString() + ' 截止'}
+                {r.kind === 'member'
+                  ? connection(r.member)
+                  : r.kind === 'device'
+                    ? (r.member ? memberLabel(r.member) : '未关联成员') + ' · ' + fingerprint(r.device)
+                    : new Date(r.expires * 1000).toLocaleString() + ' 截止'}
               </small>
               <div className="spacer" />
               <button
                 type="button"
+                disabled={busy}
                 className="lite"
-                onClick={async () => {
-                  try {
+                onClick={() =>
+                  run(async () => {
                     await command('revoke', { pid, key: r.key })
-                    show('')
-                    await refresh()
-                    toast('该邀请已失效')
-                  } catch (e) {
-                    toast(String(e))
-                  }
-                }}
+                    if (r.kind === 'link') show('')
+                    toast(r.kind === 'link' ? '已停用链接，已加入成员保留' : '已移除此项授权')
+                  })
+                }
               >
-                {r.device ? '移除授权' : '撤销链接'}
+                {r.kind === 'link' ? '停用链接' : r.kind === 'device' ? '移除设备' : '移除成员'}
               </button>
             </div>
           ))}
@@ -937,6 +998,37 @@ export function MemberHome({
       fail('')
     }
   }, [s?.pending])
+  // Check only devices already announced by the local discovery service.
+  const candidates = s?.online
+    ? s.peers
+        .filter((p) => p.ip && !hosts.some((h) => h.id === p.id))
+        .map((p) => p.id)
+        .sort()
+        .join(',')
+    : ''
+  useEffect(() => {
+    if (!candidates) return
+    const peers = candidates.split(',')
+    let stopped = false
+    let timer = 0
+    const poll = async () => {
+      for (const id of peers) {
+        if (stopped) return
+        try {
+          const permissions = await command<Share>('hello', { id })
+          if (permissions.tasks && !stopped) await lan.refresh()
+        } catch {
+          /* An announcement can expire before the authenticated handshake. */
+        }
+      }
+      if (!stopped) timer = window.setTimeout(poll, 6500)
+    }
+    poll()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [candidates])
   const active = s?.online && host
   async function connect(join: boolean) {
     if (!s || busy) return
@@ -1052,13 +1144,13 @@ export function MemberHome({
           ) : (
             <div className="lanEmpty">
               <Network />
-              <h2>{host ? '上线后查看项目' : '还没有加入项目'}</h2>
-              {host ? (
+              <h2>{!s?.online ? '上线后查看项目' : '等待创建人添加或发送邀请'}</h2>
+              {!s?.online ? (
                 <button className="btn primary" onClick={() => connect(false)}>
                   上线并查看
                 </button>
               ) : (
-                <p>请创建人打开项目详情，点「邀请成员」复制分享链接。点击收到的链接或在这里粘贴。</p>
+                <p>创建人可直接把你加入项目，或发送多人分享链接。已关联的设备上线后会自动查找项目。</p>
               )}
             </div>
           )}

@@ -243,9 +243,10 @@ impl Lan {
         );
         if op == "hello" {
             self.remember(ip, &peer, text(&req, "sender")?)?;
-            let has = self.access.lock().unwrap().has(&peer);
+            let access = self.access.lock().unwrap();
             let cfg = self.config.lock().unwrap();
             let grant = cfg.contacts.get(&peer);
+            let has = access.has(&peer, grant.map(|g| g.member.as_str()).unwrap_or(""));
             return ch.send(json!({"name":cfg.name,"access":grant.map_or(0,|c|c.access),
              "inbox":grant.is_some_and(|c|c.inbox),"tasks":has}));
         }

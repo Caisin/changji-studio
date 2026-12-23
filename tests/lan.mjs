@@ -26,11 +26,15 @@ try {
       changes: 0,
     })
     const calls = (window.calls = [])
+    let roster = []
     const db = {
       version: 1,
       rev: 1,
       groups: [{ id: 'a0', name: '资产一组', aliases: [] }],
-      members: [{ id: 'm1', name: '夏雨', group: 'a0' }],
+      members: [
+        { id: 'm1', name: '夏雨', group: 'a0' },
+        { id: 'm2', name: '林清', group: 'a0' },
+      ],
       projects: [
         {
           id: 'local',
@@ -75,8 +79,11 @@ try {
               link: 'changji://join/' + peer.id + '/' + peer.ip + '/' + 'b'.repeat(32),
               copied: true,
             }
+          case 'add_members':
+            roster = payload.members.map((member) => ({ key: member, kind: 'member', member }))
+            return null
           case 'invites':
-            return []
+            return roster
           case 'join':
             status.hosts = [peer]
             status.pending = null
@@ -173,7 +180,10 @@ try {
   await p.locator('.nav').filter({ hasText: '剧本池' }).click()
   await p.getByText('我的本机项目', { exact: true }).first().click()
   await click('邀请成员')
-  await p.getByLabel('邀请成员身份').selectOption('m1')
+  await p.locator('.inviteRoster input').first().check()
+  await p.locator('.inviteRoster input').last().check()
+  await click('添加所选 · 2')
+  await p.getByText('已添加', { exact: true }).first().waitFor()
   await click('复制分享链接')
   const link = await p.getByLabel('项目分享链接').inputValue()
   assert.match(link, /^changji:\/\/join\//)
@@ -190,7 +200,7 @@ try {
   assert.ok(
     await p.evaluate(() =>
       window.calls.some(
-        (c) => c.op === 'issue' && c.payload.member === 'm1' && c.payload.pid === 'local',
+        (c) => c.op === 'add_members' && c.payload.members.length === 2 && c.payload.pid === 'local',
       ),
     ),
   )
@@ -200,7 +210,9 @@ try {
   await click('我加入的项目')
   await p.locator('.memberStats').waitFor()
   assert.deepEqual(errors, [])
-  console.log('局域网界面通过：上线、备注授权与撤销、关联、互传、目录、复制粘贴、拖放、回报及窄屏')
+  console.log(
+    '局域网界面通过：多人邀请、批量直接添加、个人统计、上线、备注授权与撤销、关联、互传、目录、复制粘贴、拖放、回报及窄屏',
+  )
 } catch (e) {
   console.error(errors)
   await p.screenshot({ path: '.evidence/lan-error.png' })

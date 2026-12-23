@@ -42,6 +42,13 @@ impl Lan {
         ch.send(json!({"op":"hello","sender":self.config.lock().unwrap().name}))?;
         let mut response = ch.recv()?;
         self.remember(ip, &ch.peer, text(&response, "name")?)?;
+        if response["tasks"] == true {
+            self.access.lock().unwrap().remember_host(
+                &ch.peer,
+                ip,
+                &short(text(&response, "name")?)?,
+            )?;
+        }
         response["id"] = json!(ch.peer);
         Ok(response)
     }
@@ -139,7 +146,7 @@ impl Lan {
         let id = v["id"].as_str().unwrap_or("");
         match op {
             "status" => return Ok(self.status()),
-            "issue" | "invites" | "revoke" => return self.invite_action(op, &v),
+            "add_members" | "issue" | "invites" | "revoke" => return self.invite_action(op, &v),
             "dismiss" => self.access.lock().unwrap().pending = None,
             "join" => {
                 let (host, ip, token) = invite::parse(text(&v, "link")?)?;

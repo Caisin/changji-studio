@@ -82,6 +82,25 @@ fn loopback_share_transfer_and_scoped_tasks() -> Result<()> {
     let b = node(home.path())?;
     let src = tempfile::tempdir()?;
     let a = node(src.path())?;
+    let other_dir = tempfile::tempdir()?;
+    let other = node(other_dir.path())?;
+    b.config.lock().unwrap().save(Contact {
+        id: other.key.id.clone(),
+        alias: "林清".into(),
+        member: "m2".into(),
+        access: 0,
+        inbox: false,
+    })?;
+    assert!(!b.online() && !other.online());
+    b.action("add_members", json!({"pid":"p2","members":["m2"]}), vec![])?;
+    assert!(b
+        .action(
+            "add_members",
+            json!({"pid":"p2","members":["m1","missing"]}),
+            vec![]
+        )
+        .is_err());
+    assert!(!b.online() && !other.online());
     a.config.lock().unwrap().online = true;
     b.config.lock().unwrap().online = true;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -182,28 +201,19 @@ fn loopback_share_transfer_and_scoped_tasks() -> Result<()> {
         a.action("tasks", payload.clone(), vec![]).is_err(),
         "member association alone must not grant projects"
     );
-    let issued = b.action(
-        "issue",
-        json!({"pid":"p1","member":"m1","ip":"127.0.0.1"}),
-        vec![],
-    )?;
+    let issued = b.action("issue", json!({"pid":"p1","ip":"127.0.0.1"}), vec![])?;
     let link = issued["link"].as_str().unwrap();
     assert!(!link.contains("p1"));
-    let other_dir = tempfile::tempdir()?;
-    let other = node(other_dir.path())?;
     other.test_port.store(a.test_port.load(SeqCst), SeqCst);
     other.config.lock().unwrap().online = true;
     let accept = json!({"link":link});
     let result = a.action("join", accept.clone(), vec![])?;
     assert_eq!(result["title"], "长河");
     assert_eq!(a.status()["hosts"][0]["id"], *id);
-    assert!(other.action("join", accept.clone(), vec![]).is_err());
-    let second = b.action(
-        "issue",
-        json!({"pid":"p2","member":"m2","ip":"127.0.0.1"}),
-        vec![],
-    )?;
-    other.action("join", second, vec![])?;
+    assert!(other.status()["hosts"].as_array().unwrap().is_empty());
+    let known = other.action("probe", json!({"ip":"127.0.0.1"}), vec![])?;
+    assert_eq!(known["tasks"], true);
+    assert_eq!(other.status()["hosts"][0]["id"], *id);
     let theirs = other.action("tasks", payload.clone(), vec![])?;
     assert_eq!(
         theirs["stats"],
@@ -243,15 +253,38 @@ fn loopback_share_transfer_and_scoped_tasks() -> Result<()> {
         a.action("tasks", payload.clone(), vec![])?["stats"]["completed"],
         1
     );
-    let passes = b.action("invites", json!({"pid":"p1"}), vec![])?;
-    b.action("revoke", json!({"pid":"p1","key":passes[0]["key"]}), vec![])?;
-    assert!(a.action("join", accept, vec![]).is_err());
+    other.action("join", accept.clone(), vec![])?;
+    other.action("join", accept.clone(), vec![])?;
+    let updated = other.action("tasks", payload.clone(), vec![])?;
     assert_eq!(
-        other.action("tasks", payload.clone(), vec![])?["rows"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+        updated["stats"],
+        json!({"projects":2,"episodes":107,"tasks":1,"completed":1})
+    );
+    assert!(!updated.to_string().contains("完成布景"));
+    assert!(other
+        .action(
+            "report",
+            json!({"id":id,"rev":updated["rev"],"task":"t1","notes":"不能写","done":false}),
+            vec![]
+        )
+        .is_err());
+    let passes = b.action("invites", json!({"pid":"p1"}), vec![])?;
+    let rows = passes.as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let device = rows.iter().find(|r| r["device"] == a.key.id).unwrap();
+    b.action("revoke", json!({"pid":"p1","key":device["key"]}), vec![])?;
+    assert!(a.action("join", accept, vec![]).is_err());
+    let link = rows.iter().find(|r| r["kind"] == "link").unwrap();
+    b.action("revoke", json!({"pid":"p1","key":link["key"]}), vec![])?;
+    assert_eq!(
+        other.action("tasks", payload.clone(), vec![])?["stats"]["projects"],
+        2
+    );
+    let direct = b.action("invites", json!({"pid":"p2"}), vec![])?;
+    b.action("revoke", json!({"pid":"p2","key":direct[0]["key"]}), vec![])?;
+    assert_eq!(
+        other.action("tasks", payload.clone(), vec![])?["stats"]["episodes"],
+        8
     );
     c.access = 1;
     c.member.clear();

@@ -9,13 +9,31 @@ const LIFETIME: i64 = 24 * 60 * 60;
 #[derive(Debug, Clone, toasty::Model)]
 struct Pass {
     #[key]
-    id: String, // A digest, never the invitation itself.
+    id: String, // A domain-prefixed digest, never the invitation itself.
     project: String,
     member: String,
     expires: i64,
     device: String,
     name: String,
     revoked: bool,
+}
+// Preserve previously stored single-device passes. New links, redemptions
+// and direct roster assignments have independent lifetimes and keys.
+impl Pass {
+    fn direct(&self) -> bool {
+        self.id.starts_with("roster:")
+    }
+    fn link(&self) -> bool {
+        self.id.starts_with("link:")
+    }
+    fn grants(&self, peer: &str, member: &str) -> bool {
+        !self.revoked
+            && if self.direct() {
+                !member.is_empty() && self.member == member
+            } else {
+                !self.device.is_empty() && self.device == peer
+            }
+    }
 }
 #[derive(Debug, Clone, Serialize, toasty::Model)]
 pub struct Host {
@@ -91,46 +109,72 @@ impl Access {
             })
         })
     }
-    fn issue(&mut self, pid: &str, mid: &str) -> Result<String> {
-        let token = Uuid::new_v4().simple().to_string();
-        let hash = digest(&token);
-        let pass = block_on(
+    fn insert(
+        &mut self,
+        id: &str,
+        pid: &str,
+        mid: &str,
+        device: &str,
+        name: &str,
+        expires: i64,
+    ) -> Result<Pass> {
+        let row = block_on(
             Pass::create()
-                .id(hash.as_str())
+                .id(id)
                 .project(pid)
                 .member(mid)
-                .expires(now() + LIFETIME)
-                .device("")
-                .name("")
+                .device(device)
+                .name(name)
+                .expires(expires)
                 .revoked(false)
                 .exec(&mut self.db),
         )?;
-        self.passes.insert(hash, pass);
+        self.passes.insert(id.to_owned(), row.clone());
+        Ok(row)
+    }
+    fn issue(&mut self, pid: &str) -> Result<String> {
+        let token = Uuid::new_v4().simple().to_string();
+        let key = format!("link:{}", digest(&token));
+        self.insert(&key, pid, "", "", "", now() + LIFETIME)?;
         Ok(token)
     }
-    fn redeem(&mut self, db: &Value, token: &str, peer: &str, name: &str) -> Result<Pass> {
-        let p = self
-            .passes
-            .get_mut(&digest(token))
-            .context("邀请链接无效")?;
-        ensure!(!p.revoked, "邀请已被创建人撤销");
-        ensure!(
-            p.device.is_empty() || p.device == peer,
-            "链接已由其他设备使用，请索取新链接"
-        );
-        ensure!(
-            p.member.is_empty() || member(db, &p.member).is_some(),
-            "关联成员已移除"
-        );
-        project(db, &p.project)?;
-        if p.device.is_empty() {
-            ensure!(p.expires > now(), "链接已过期，请联系创建人");
-            block_on(p.update().device(peer).name(name).exec(&mut self.db))?;
+    fn add_member(&mut self, pid: &str, mid: &str) -> Result<()> {
+        let key = format!("roster:{}", digest(&json!([pid, mid]).to_string()));
+        if let Some(p) = self.passes.get_mut(&key) {
+            if p.revoked {
+                block_on(p.update().revoked(false).exec(&mut self.db))?;
+            }
+        } else {
+            self.insert(&key, pid, mid, "", "", 0)?;
         }
-        Ok(p.clone())
+        Ok(())
     }
-    pub fn has(&self, id: &str) -> bool {
-        self.passes.values().any(|p| !p.revoked && p.device == id)
+    fn redeem(&mut self, db: &Value, token: &str, peer: &str, name: &str) -> Result<Pass> {
+        let key = format!("link:{}", digest(token));
+        let link = self
+            .passes
+            .get(&key)
+            .context("链接无效，请使用新版多人邀请链接")?;
+        ensure!(!link.revoked, "此邀请已被创建人停用");
+        ensure!(link.expires > now(), "邀请已过期，请联系创建人");
+        let pid = link.project.clone();
+        project(db, &pid)?;
+        let join_key = format!("joined:{}", digest(&json!([key, peer]).to_string()));
+        if let Some(old) = self.passes.get(&join_key) {
+            ensure!(!old.revoked, "已被移除，请向创建人索取新链接");
+            return Ok(old.clone());
+        }
+        if let Some(old) = self
+            .passes
+            .values()
+            .find(|r| r.device == peer && r.project == pid && !r.revoked)
+        {
+            return Ok(old.clone());
+        }
+        self.insert(&join_key, &pid, "", peer, name, 0)
+    }
+    pub fn has(&self, id: &str, member: &str) -> bool {
+        self.passes.values().any(|p| p.grants(id, member))
     }
     fn revoke(&mut self, key: &str, pid: &str) -> Result<()> {
         let p = self.passes.get_mut(key).context("邀请不存在")?;
@@ -151,6 +195,9 @@ impl Access {
     pub fn remember_host(&mut self, id: &str, ip: Ipv4Addr, name: &str) -> Result<()> {
         let ip = ip.to_string();
         if let Some(h) = self.hosts.get_mut(id) {
+            if h.name == name && h.ip == ip {
+                return Ok(());
+            }
             block_on(h.update().name(name).ip(ip.as_str()).exec(&mut self.db))?;
         } else {
             let h = block_on(
@@ -175,25 +222,43 @@ impl Lan {
         }
         if op == "invites" {
             let access = self.access.lock().unwrap();
-            let mut rows:Vec<_>=access.passes.values().filter(|p|p.project==pid&&!p.revoked&&(!p.device.is_empty()||p.expires>now())).map(|p|{
-                json!({"key":p.id,"member":p.member,"name":p.name,"device":p.device,"expires":p.expires})
+            let cfg = self.config.lock().unwrap();
+            let mut rows:Vec<_>=access.passes.values().filter(|p|p.project==pid&&!p.revoked&&
+                (p.direct()||!p.device.is_empty()||(p.link()&&p.expires>now()))).map(|p|{
+                let grant=cfg.contacts.get(&p.device);
+                let mid=if p.member.is_empty(){grant.map(|c|c.member.as_str()).unwrap_or("")}else{&p.member};
+                let kind=if p.direct(){"member"}else if p.link(){"link"}else{"device"};
+                let name=grant.filter(|c|!c.alias.is_empty()).map(|c|&c.alias).unwrap_or(&p.name);
+                json!({"key":p.id,"kind":kind,"member":mid,"name":name,"device":p.device,"expires":p.expires})
             }).collect();
-            rows.sort_by_key(|v| std::cmp::Reverse(v["expires"].as_i64()));
+            rows.sort_by(|a, b| {
+                b["expires"]
+                    .as_i64()
+                    .cmp(&a["expires"].as_i64())
+                    .then(a["key"].as_str().cmp(&b["key"].as_str()))
+            });
             return Ok(json!(rows));
         }
-        ensure!(self.online(), "请先上线");
         project(&db, pid)?;
-        let mid = text(v, "member")?;
-        ensure!(
-            mid.is_empty() || member(&db, mid).is_some(),
-            "请选择有效成员"
-        );
+        if op == "add_members" {
+            let ids: Vec<String> = serde_json::from_value(v["members"].clone())?;
+            ensure!(
+                !ids.is_empty() && ids.iter().all(|mid| member(&db, mid).is_some()),
+                "请先选择有效成员"
+            );
+            let mut access = self.access.lock().unwrap();
+            for mid in ids {
+                access.add_member(pid, &mid)?;
+            }
+            return Ok(Value::Null);
+        }
+        ensure!(self.online(), "请先上线");
         let ip = text(v, "ip")?.parse::<Ipv4Addr>()?;
         ensure!(
             local(ip) && (cfg!(test) || interfaces().iter().any(|(addr, _)| *addr == ip)),
             "请选择本机局域网地址"
         );
-        let token = self.access.lock().unwrap().issue(pid, mid)?;
+        let token = self.access.lock().unwrap().issue(pid)?;
         let link = format!("{PREFIX}{}/{ip}/{token}", self.key.id);
         let copied = !cfg!(test)
             && ClipboardContext::new()
@@ -241,7 +306,7 @@ impl Lan {
         for pass in access
             .passes
             .values()
-            .filter(|p| p.device == peer && !p.revoked)
+            .filter(|p| p.grants(peer, default_member))
         {
             let mid = if pass.member.is_empty() {
                 default_member
@@ -370,36 +435,55 @@ pub fn listen(app: &tauri::AppHandle, net: &Arc<Lan>) {
 mod tests {
     use super::*;
     #[test]
-    fn invitations_expire_bind_persist_and_revoke() -> Result<()> {
+    fn multi_use_link_and_roster_survive_reopen() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut access = Access::open(dir.path())?;
         let db = json!({"projects":[{"id":"p1","stage":"active"}],"members":[{"id":"m1"}]});
-        let token = access.issue("p1", "m1")?;
+        let token = access.issue("p1")?;
         let host = "a".repeat(64);
         let url = format!("changji://join/{host}/192.168.0.20/{token}");
         assert_eq!(parse(&url)?.2, token);
         assert!(parse(&url.replace("192.168.0.20", "203.0.113.1")).is_err());
         assert!(parse(&format!("{url}/extra")).is_err());
         assert!(parse(&url.replace("changji://", "http://")).is_err());
-        let expired = access.issue("p1", "m1")?;
-        access.passes.get_mut(&digest(&expired)).unwrap().expires = now() - 1;
+        let expired = access.issue("p1")?;
+        access
+            .passes
+            .get_mut(&format!("link:{}", digest(&expired)))
+            .unwrap()
+            .expires = now() - 1;
         assert!(access.redeem(&db, &expired, "first", "一").is_err());
-        let mut no_member = db.clone();
-        no_member["members"] = json!([]);
-        assert!(access.redeem(&no_member, &token, "first", "一").is_err());
         access.redeem(&db, &token, "first", "一")?;
+        access.redeem(&db, &token, "first", "一")?;
+        access.redeem(&db, &token, "second", "二")?;
+        assert_eq!(
+            access
+                .passes
+                .values()
+                .filter(|p| !p.device.is_empty())
+                .count(),
+            2
+        );
+        access.add_member("p1", "m1")?;
+        access.add_member("p1", "m1")?;
         access.remember_host(&host, "192.168.0.20".parse()?, "主机")?;
         drop(access);
         let mut access = Access::open(dir.path())?;
         assert_eq!(access.hosts[&host].name, "主机");
-        assert!(access.has("first"));
-        assert!(access.redeem(&db, &token, "second", "二").is_err());
-        assert!(access.revoke(&digest(&token), "p2").is_err());
+        assert!(access.has("first", "") && access.has("second", "") && access.has("third", "m1"));
+        assert!(!access.has("third", "m2"));
         access.revoke_device("first")?;
+        assert!(!access.has("first", ""));
+        assert!(access.redeem(&db, &token, "first", "一").is_err());
+        access.redeem(&db, &token, "fourth", "四")?;
+        let key = format!("link:{}", digest(&token));
+        assert!(access.revoke(&key, "p2").is_err());
+        access.revoke(&key, "p1")?;
         drop(access);
         let mut access = Access::open(dir.path())?;
-        assert!(!access.has("first"));
-        assert!(access.redeem(&db, &token, "first", "一").is_err());
+        assert!(access.redeem(&db, &token, "new", "五").is_err());
+        assert!(access.has("second", "") && access.has("fourth", ""));
+        assert_eq!(access.passes.values().filter(|p| p.direct()).count(), 1);
         Ok(())
     }
 }
