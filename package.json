@@ -1,0 +1,32 @@
+{
+  "name": "changji-studio",
+  "version": "1.3.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "test": "tsx --test tests/*.test.ts",
+    "package": "tauri build --bundles app",
+    "universal": "tauri build --target universal-apple-darwin --bundles app",
+    "test:ui": "npm run build && node tests/workflow.mjs && node tests/members.mjs && node tests/operations.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "exceljs": "^4.4.0",
+    "lucide-react": "^0.545.0",
+    "react": "^19",
+    "react-dom": "^19"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "playwright": "^1.56",
+    "prettier": "^3",
+    "tsx": "^4",
+    "typescript": "~5.9.3",
+    "vite": "^7"
+  }
+}

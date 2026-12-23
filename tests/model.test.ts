@@ -1,0 +1,79 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  identify,
+  empty,
+  rename,
+  importFiles,
+  move,
+  weekTotal,
+  add,
+  monthDays,
+  monday,
+  csv,
+  due,
+} from '../src/model'
+const file = (name: string, id: string) => ({ name, id, hash: 'hash' + id })
+test('文件命名、别名、跨年、误判与元数据', () => {
+  const d = empty()
+  rename(d, 'd0', '林澈')
+  rename(d, 'd0', '新导演')
+  assert.throws(() => rename(d, 'd1', '林澈'))
+  const r = identify('AIGC_1234 林澈12.25接小满《回声》全60集-编剧陈雨-翻译版.docx', d, '2026-01-03')
+  assert.deepEqual(r, {
+    code: 'AIGC-1234',
+    title: '回声',
+    dir: 'd0',
+    date: '2025-12-25',
+    episodes: 60,
+    chief: '小满',
+    writer: '陈雨',
+    translation: true,
+  })
+  assert.equal(identify('《林澈》2026-02-30.pdf', d).dir, '')
+  assert.equal(identify('《林澈》2026-02-30.pdf', d).date, '')
+})
+test('合并、去重、翻译日期优先、手动锁定与展示排期隔离', () => {
+  const d = empty()
+  const a = file('AIGC-001《雪山》2026-05-04.pdf', 'a'),
+    b = file('AIGC001_导演一组_翻译版_2026-04-30《雪山》.docx', 'b')
+  assert.deepEqual(importFiles(d, [a, b, a]), { count: 2, merged: 1, assigned: 1 })
+  const [p] = d.projects
+  assert.equal(p.start, '2026-04-30')
+  assert.equal(p.stage, 'active')
+  p.locked = true
+  p.start = '2026-01-31'
+  p.schedule = '2026-03-01'
+  importFiles(d, [file('AIGC001_翻译版_2026-05-10.pdf', 'c')])
+  assert.equal(due(p), '2026-03-02')
+  assert.equal(p.schedule, '2026-03-01')
+})
+test('交片、结项、恢复、周统计', () => {
+  const d = empty()
+  importFiles(d, [file('《落日》12集.txt', '1')])
+  const p = d.projects[0]
+  assert.equal(p.stage, 'pool')
+  move(p, 'active', 'd0')
+  move(p, 'film', 'd0', '2026-01-04')
+  move(p, 'done')
+  assert.equal(weekTotal(d, '2025-12-29'), 12)
+  assert.equal(weekTotal(d, '2026-01-05'), 0)
+  move(p, 'film')
+  assert.equal(p.film, '2026-01-04')
+  move(p, 'active')
+  assert.equal(weekTotal(d, '2026-01-04'), 0)
+  move(p, 'pool')
+  assert.equal(p.dir, '')
+})
+test('闰日和跨年排期', () => {
+  assert.equal(add('2024-02-28', 1), '2024-02-29')
+  assert.equal(monday('2026-01-01'), '2025-12-29')
+  assert.equal(monthDays('2026-03-29').length, 42)
+})
+test('CSV 转义和公式前缀', () => {
+  const d = empty()
+  importFiles(d, [file('《=42》.pdf', 'a')])
+  d.projects[0].notes = 'a,"b"'
+  assert.ok(csv(d).includes("'=42"))
+  assert.ok(csv(d).includes('"a,""b"""'))
+})

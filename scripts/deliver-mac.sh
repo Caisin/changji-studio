@@ -1,0 +1,41 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+src=src-tauri/target/universal-apple-darwin/release/bundle/macos/场记统筹.app
+out="${1:-release}"
+test -d "$src"
+if [[ -e "$out" ]]; then
+  echo '交付目录已存在，请指定新的输出目录。' >&2
+  exit 1
+fi
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/场记统筹/docs"
+ditto "$src" "$tmp/场记统筹/场记统筹.app"
+cp README.md "$tmp/场记统筹/"
+cp docs/功能复查.md docs/成员管理.png docs/项目派单.png docs/直接删除.png docs/任务拆分.png docs/每周负荷.png "$tmp/场记统筹/docs/"
+ditto -c -k --keepParent --sequesterRsrc "$tmp/场记统筹" "$tmp/场记统筹-macOS-通用版.zip"
+ditto -x -k "$tmp/场记统筹-macOS-通用版.zip" "$tmp/check"
+check="$tmp/check/场记统筹/场记统筹.app"
+codesign --verify --deep --strict --verbose=2 "$check"
+bin="$check/Contents/MacOS/changji"
+lipo "$bin" -verify_arch arm64 x86_64
+lipo -archs "$bin"
+for arch in arm64 x86_64; do
+  lipo "$bin" -thin "$arch" -output "$tmp/$arch"
+  node - "$tmp/$arch" <<'JS'
+const fs=require('node:fs'),assert=require('node:assert/strict')
+const binary=fs.readFileSync(process.argv[2])
+for(const asset of fs.readdirSync('dist/assets').filter(name=>/\.(css|js)$/.test(name))){
+ assert(binary.includes(asset),'交付文件未包含前端资源 '+asset)
+}
+assert(binary.includes('文件校验.json'),'缺少完整备份校验')
+assert(binary.includes('studio.sqlite3'),'缺少 SQLite 存储模块')
+assert(binary.includes('无效的收件目录'),'缺少自动接收功能')
+JS
+done
+mkdir "$out"
+ditto "$tmp/场记统筹" "$out"
+cp "$tmp/场记统筹-macOS-通用版.zip" "$out/"
+codesign --verify --deep --strict "$out/场记统筹.app"
+(cd "$out"; shasum -a 256 *.zip > SHA256.txt; shasum -a 256 -c SHA256.txt)

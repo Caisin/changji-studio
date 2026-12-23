@@ -1,0 +1,2424 @@
+import { useState, useEffect, useRef, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
+import {
+  Clapperboard,
+  LayoutDashboard,
+  Files,
+  Users,
+  CalendarRange,
+  Boxes,
+  Scissors,
+  CalendarCheck,
+  Archive,
+  ArchiveRestore,
+  Settings2,
+  Database,
+  History,
+  ChevronsUpDown,
+  ChevronRight,
+  ChevronLeft,
+  Search,
+  RefreshCw,
+  Plus,
+  Upload,
+  Download,
+  CalendarDays,
+  ArrowUpRight,
+  ArrowRight,
+  X,
+  Check,
+  FolderOpen,
+  MoreHorizontal,
+  FileText,
+  FileSpreadsheet,
+  UserRoundPlus,
+  HardDrive,
+  CalendarClock,
+  Trash2,
+  Copy,
+  ClipboardPaste,
+  AlertCircle,
+  PenLine,
+  PanelLeft,
+  FolderInput,
+  Clock3,
+  type LucideIcon,
+} from 'lucide-react'
+import {
+  add,
+  blank,
+  csv,
+  date,
+  demo,
+  due,
+  empty,
+  first,
+  fmt,
+  groupName,
+  saveMember,
+  removeMember,
+  roster,
+  ownerName,
+  dispatch,
+  assertAssignments,
+  addGroup,
+  removeGroup,
+  groupLabels,
+  groupUsage,
+  isPending,
+  calendarGroups,
+  type GroupKind,
+  groups,
+  importFiles,
+  jump,
+  left,
+  monday,
+  monthDays,
+  move,
+  range,
+  rename,
+  stages,
+  today,
+  uid,
+  weekDays,
+  weekTotal,
+  type DB,
+  type Project,
+  type Stage,
+  type Task,
+} from './model'
+import { io, native, validate, type View, type Batch } from './io'
+import { Poster, Art } from './Art'
+import { Recovery, Weekly, TaskFields } from './Planning'
+import {
+  workload,
+  participants,
+  relocate,
+  helperNames,
+  scopeLabel,
+  conflicts,
+  taskChanges,
+  canUndo,
+  undoDispatch,
+  splitTask,
+  type Change,
+} from './model'
+import { identify, projectCode } from './model'
+import type { Preview } from './interchange'
+import './style.css'
+
+const pages = {
+  home: '制作总览',
+  pool: '剧本池',
+  active: '导演制作',
+  plan: '制作排期',
+  a: '资产组',
+  e: '剪辑组',
+  film: '交片日历',
+  done: '完成结项',
+  discard: '退回箱',
+  logs: '操作日志',
+  settings: '工作室设置',
+  data: '数据管理',
+}
+type Page = keyof typeof pages
+const icons: Record<Page, LucideIcon> = {
+  home: LayoutDashboard,
+  pool: Files,
+  active: Clapperboard,
+  plan: CalendarRange,
+  a: Boxes,
+  e: Scissors,
+  film: CalendarCheck,
+  done: Archive,
+  discard: ArchiveRestore,
+  logs: History,
+  settings: Settings2,
+  data: Database,
+}
+type Editor =
+  | {
+      type: 'project'
+      p: Project
+      isNew?: boolean
+      real?: boolean
+      a?: string
+      e?: string
+      aOwner?: string
+      eOwner?: string
+    }
+  | { type: 'mark'; key: string; day: string; text: string; color: string; actual?: string }
+  | { type: 'add'; kind: GroupKind; name: string }
+  | { type: 'remove'; id: string; target: string }
+  | { type: 'rename'; id: string; name: string }
+  | { type: 'members'; group: string; id?: string; name: string; capacity?: number }
+  | { type: 'week'; group: string; day: string }
+  | { type: 'preview'; changes: Change[]; alerts: string[]; act: () => void; previous: Editor | null }
+  | { type: 'removeMember'; id: string; target: string }
+  | { type: 'task'; t: Task; newStep?: boolean }
+  | { type: 'import'; preview: Preview; source: string }
+  | { type: 'confirm'; title: string; body: string; act: () => void }
+type Filter = 'all' | 'soon' | 'late' | 'urgent'
+const colors = ['#7356e8', '#2386ca', '#1b9b79', '#d58924', '#da5363']
+const teamStatus = (t: Task) => (t.done ? '已完成' : t.group[0] === 'a' ? '制作中' : '剪辑中')
+const matches = (p: Project, f: Filter) =>
+  f === 'all' ||
+  (f === 'urgent' && p.stage === 'active' && left(p) <= 7) ||
+  (p.stage === 'active' && (f === 'late' ? left(p) < 0 : left(p) >= 0 && left(p) <= 7))
+function Chip({ p }: { p: Project }) {
+  const n = left(p)
+  return p.stage !== 'active' ? (
+    <span className={'pill ' + p.stage}>{stages[p.stage]}</span>
+  ) : (
+    <span className={'pill ' + (n < 0 ? 'late' : n <= 7 ? 'soon' : 'normal')}>
+      {n < 0 ? '超期 ' + -n + ' 天' : n === 0 ? '今日截止' : '剩余 ' + n + ' 天'}
+    </span>
+  )
+}
+function Avatar({ name, i }: { name: string; i: number }) {
+  return (
+    <span className="avatar" style={{ color: colors[i % 5], backgroundColor: colors[i % 5] + '19' }}>
+      {Array.from(name.replace(/^导演(?=.)/, ''))[0]}
+    </span>
+  )
+}
+function App() {
+  const [page, setPage] = useState<Page>('home'),
+    [db, setDb] = useState<DB>(empty),
+    [example, setExample] = useState(false),
+    [root, setRoot] = useState(''),
+    [missing, setMissing] = useState<string[]>([]),
+    [ready, setReady] = useState(false),
+    [error, setError] = useState('')
+  const [busy, setBusy] = useState(false),
+    lock = useRef(false),
+    [note, notify] = useState(''),
+    timer = useRef<number>(0),
+    [editor, edit] = useState<Editor | null>(null),
+    [menu, setMenu] = useState(''),
+    [search, setSearch] = useState(''),
+    input = useRef<HTMLInputElement>(null)
+  const [filter, setFilter] = useState<Filter>('all'),
+    [group, setGroup] = useState(''),
+    [day, setDay] = useState(today),
+    [scale, setScale] = useState(1),
+    [clip, setClip] = useState<Task | null>(null),
+    [drag, setDrag] = useState(false),
+    [fold, setFold] = useState(false)
+  const [memberFilter, filterMember] = useState('')
+  const [clock, setClock] = useState(today)
+  const [watch, setWatch] = useState(() => localStorage.getItem('watch') === 'on')
+  const scroll = useRef<HTMLDivElement>(null)
+  const now = clock
+  function toast(s: string) {
+    notify(s)
+    clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => notify(''), 4400)
+  }
+  function go(p: Page, g = '', f: Filter = 'all', d = today()) {
+    setPage(p)
+    filterMember('')
+    setGroup(g)
+    setFilter(f)
+    setSearch('')
+    setMenu('')
+    edit(null)
+    setDay(d)
+    setScale(1)
+    scroll.current?.scrollTo(0, 0)
+  }
+  function apply(v: View, sample = false) {
+    setDb(sample ? demo() : validate(v.db))
+    setExample(sample)
+    setRoot(v.root)
+    setMissing(v.missing)
+    setReady(true)
+    setError('')
+  }
+  async function start(sample?: boolean) {
+    try {
+      const v = await io<View>(native ? 'startup' : 'load')
+      if (v.warning) toast(v.warning)
+      const show =
+        sample ??
+        (localStorage.getItem('mode') === 'demo' || (!v.db && localStorage.getItem('mode') !== 'real'))
+      apply(v, show)
+      if (sample !== undefined) localStorage.setItem('mode', show ? 'demo' : 'real')
+      go('home')
+      setClip(null)
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+  async function run(fn: () => Promise<void>) {
+    if (lock.current) return
+    lock.current = true
+    setBusy(true)
+    try {
+      await fn()
+    } catch (e) {
+      toast(String(e))
+    } finally {
+      setBusy(false)
+      lock.current = false
+    }
+  }
+  function recovered(v: View) {
+    apply(v)
+    setClip(null)
+    setWatch(false)
+    localStorage.setItem('watch', 'off')
+    localStorage.setItem('mode', 'real')
+    go('home')
+    toast('已恢复备份，原工作室文件保留')
+  }
+  function commit(
+    label: string,
+    change: (b: DB) => void,
+    real = false,
+    op = 'save',
+    nextEditor: Editor | null = null,
+  ) {
+    return run(async () => {
+      const b = structuredClone(example && real ? validate((await io<View>('load')).db) : db)
+      change(b)
+      assertAssignments(b)
+      const changes = example && real ? [] : taskChanges(db, b)
+      const projectEdit = editor?.type === 'project'
+      const alerts = projectEdit
+        ? [
+            ...new Set(
+              b.tasks
+                .filter(
+                  (t) =>
+                    t.pid === editor.p.id &&
+                    (changes.some((c) => c.after.id === t.id) || !db.tasks.some((v) => v.id === t.id)),
+                )
+                .flatMap((t) => conflicts(b, t)),
+            ),
+          ]
+        : []
+      async function finish() {
+        let warning = ''
+        b.logs.unshift({
+          time: new Date().toLocaleString('zh-CN', { hour12: false }),
+          text: label,
+          changes: changes.length && !label.startsWith('撤销改派') ? changes : undefined,
+        })
+        b.logs = b.logs.slice(0, 1500)
+        if (example && !real) setDb(b)
+        else {
+          const v = await io<View | null>(op, b)
+          if (!v) return
+          apply(v)
+          warning = v.warning || ''
+          localStorage.setItem('mode', 'real')
+          if (example) go('home')
+          else if (editor?.type === 'import') go('home')
+        }
+        edit(nextEditor)
+        if (
+          clip &&
+          participants(clip).some((id) => !b.members.some((m) => m.id === id && m.group === clip.group))
+        )
+          setClip(null)
+        setMenu('')
+        toast(warning || label + (example && !real ? ' · 示例中暂存' : ''))
+      }
+      if (projectEdit && (changes.length > 1 || alerts.length)) {
+        edit({ type: 'preview', previous: editor, changes, alerts, act: () => run(finish) })
+      } else await finish()
+    })
+  }
+  const picker = useRef<HTMLInputElement>(null)
+  function importLedger(file?: File) {
+    run(async () => {
+      if (!file) {
+        const data = await io<{ name: string; bytes: number[] } | null>('ledger')
+        if (!data) return
+        file = new File([new Uint8Array(data.bytes)], data.name)
+      }
+      const { readLedger } = await import('./interchange')
+      edit({ type: 'import', preview: await readLedger(db, file), source: file.name })
+    })
+  }
+  function importBatch(paths?: string[], refresh = false, auto = false) {
+    return run(async () => {
+      if (refresh && example) {
+        toast('示例工作室没有关联磁盘文件')
+        return
+      }
+      const v = await io<View>('load')
+      const batch = await io<Batch | null>(refresh ? 'scan' : paths ? 'drop' : 'pick', paths || null)
+      if (!batch) return
+      const b = validate(v.db)
+      const warnings: string[] = [],
+        lines: string[] = []
+      const codes = new Map(b.projects.filter((p) => p.code).map((p) => [projectCode(p.code), p]))
+      const titles = new Set(b.projects.map((p) => p.title))
+      for (const file of batch.files) {
+        if (b.seen.includes(file.hash)) continue
+        const i = identify(file.name, b)
+        const old = codes.get(i.code)
+        if (!i.code) warnings.push(file.name + ' 缺少编号')
+        if (!i.date) warnings.push(file.name + ' 无有效日期，新项目暂用今天')
+        if (!old && titles.has(i.title)) warnings.push(i.title + ' 与其他项目同名，将单独新增')
+        if (old && old.title !== i.title)
+          warnings.push(file.name + ' 编号与《' + old.title + '》相同，将合并')
+        if (old && i.date && i.date !== old.start)
+          warnings.push(file.name + ' 文件日期与现有起算日不同，手动锁定优先，其次按翻译稿日期')
+        lines.push([i.code, i.title, i.date, old ? '合并' : '新增'].filter(Boolean).join(' · '))
+        titles.add(i.title)
+        if (i.code && !old) codes.set(i.code, { ...blank(), ...i, start: i.date })
+      }
+      const r = importFiles(b, batch.files)
+      if (!r.count) {
+        if (refresh) apply(v)
+        if (auto) return
+        toast(
+          refresh
+            ? '已刷新 · 缺失文件 ' + v.missing.length + ' 个'
+            : batch.files.length
+              ? '文件内容已在管理库中'
+              : '请选择剧本文档，支持 Word、PDF、TXT 等',
+        )
+        return
+      }
+      const summary =
+        '导入 ' +
+        r.count +
+        ' 份 · 自动分配 ' +
+        r.assigned +
+        ' 部 · 合并 ' +
+        r.merged +
+        ' 份' +
+        (batch.skipped || batch.files.length > r.count
+          ? ' · 跳过 ' + (batch.skipped + batch.files.length - r.count) + ' 份'
+          : '')
+      if (!auto) {
+        edit({
+          type: 'import',
+          source: '剧本文档',
+          preview: { db: b, lines, warnings, summary, changed: true },
+        })
+        return
+      }
+      b.logs.unshift({ time: new Date().toLocaleString('zh-CN'), text: summary })
+      b.logs = b.logs.slice(0, 1500)
+      const result = await io<View>('save', b)
+      apply(result)
+      localStorage.setItem('mode', 'real')
+      toast(result.warning || summary)
+    })
+  }
+  const importRef = useRef(importBatch)
+  importRef.current = importBatch
+  useEffect(() => {
+    start()
+    const interval = window.setInterval(() => setClock(today()), 30000)
+    const off = native
+      ? getCurrentWebview().onDragDropEvent(({ payload: e }) => {
+          if (e.type === 'drop') {
+            setDrag(false)
+            importRef.current(e.paths)
+          } else setDrag(e.type !== 'leave')
+        })
+      : null
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        edit(null)
+        setMenu('')
+        setSearch('')
+      } else if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+        e.preventDefault()
+        input.current?.focus()
+      }
+    }
+    document.addEventListener('keydown', key)
+    return () => {
+      off?.then((fn) => fn())
+      clearInterval(interval)
+      document.removeEventListener('keydown', key)
+    }
+  }, [])
+  useEffect(() => {
+    if (!ready || !native || !watch || example || editor) return
+    let last = '',
+      consumed = '',
+      stopped = false,
+      reading = false
+    const check = async () => {
+      if (lock.current || reading) return
+      reading = true
+      try {
+        const token = await io<string>('inbox_token')
+        if (!stopped && !lock.current && token && token === last && token !== consumed) {
+          consumed = token
+          await importRef.current(undefined, true, true)
+        }
+        last = token
+      } catch {
+        if (!stopped) {
+          toast('收件目录暂不可用，请检查后手动刷新')
+          window.clearInterval(id)
+        }
+      } finally {
+        reading = false
+      }
+    }
+    const id = window.setInterval(check, 5000)
+    return () => {
+      stopped = true
+      window.clearInterval(id)
+    }
+  }, [ready, watch, example, root, editor])
+  const all = db.projects
+  const inStage = (s: Stage) => all.filter((p) => p.stage === s)
+  const active = inStage('active').sort((a, b) => a.start.localeCompare(b.start)),
+    pool = inStage('pool'),
+    urgent = active.filter((p) => left(p) <= 7),
+    late = active.filter((p) => left(p) < 0)
+  const find = (id: string) => all.find((p) => p.id === id)!
+  const get = (b: DB, id: string) => b.projects.find((x) => x.id === id)!
+  const dirs = groups(db, 'd')
+  const gn = (id: string) => groupName(db, id)
+  const department = page === 'a' || page === 'e'
+  const available = department ? calendarGroups(db, page) : dirs
+  const selected = available.some((g) => g.id === group)
+    ? group
+    : department
+      ? (available[0]?.id ?? '')
+      : ''
+  const groupColors = new Map(db.groups.map((g, i) => [g.id, i % colors.length]))
+  const directorName = (p: Project) => p.formerDirector || gn(p.dir)
+  const tasks = (p: Project) => db.tasks.filter((t) => t.pid === p.id)
+  const delivered = all.filter((p) => ['film', 'done'].includes(p.stage))
+  const films = delivered.filter((p) => !p.hidden)
+  const query = search.toLowerCase().trim()
+  const results = query
+    ? all.filter((p) =>
+        [
+          p.code,
+          p.title,
+          p.writer,
+          p.chief,
+          p.notes,
+          directorName(p),
+          ...tasks(p)
+            .filter((t) => t.group !== 's')
+            .map(
+              (t) =>
+                gn(t.group) + ' ' + ownerName(db, t) + ' ' + helperNames(db, t) + ' ' + scopeLabel(t),
+            ),
+          ...p.files.map((f) => f.name),
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(query),
+      )
+    : []
+  const openProject = (p: Project) => {
+    setMenu('')
+    edit({ type: 'project', p: structuredClone(p) })
+  }
+  const create = () => {
+    setMenu('')
+    edit({ type: 'project', p: blank(), isNew: true, real: true })
+  }
+  const confirm = (title: string, body: string, act: () => void) =>
+    edit({ type: 'confirm', title, body, act })
+  const update = (p: Project, label: string, fn: (b: DB, q: Project) => void) =>
+    commit(label + ' · ' + p.title, (b) => fn(b, get(b, p.id)))
+
+  const exportExcel = () =>
+    run(async () => {
+      const { excelBytes } = await import('./excel')
+      const bytes = await excelBytes(db)
+      if (await io('xlsx', Array.from(bytes))) toast('已导出 Excel 工作簿')
+    })
+  const exportData = () =>
+    run(async () => {
+      if (await io('csv', csv(db))) toast('已导出 CSV')
+    })
+  function nav(key: Page) {
+    const I = icons[key]
+    return (
+      <button
+        key={key}
+        className={'nav ' + (!query && page === key ? 'current' : '')}
+        onClick={() => go(key)}
+      >
+        <I />
+        {!fold && (
+          <>
+            {pages[key]}
+            {key === 'pool' && pool.length > 0 ? <small>{pool.length}</small> : null}
+          </>
+        )}
+      </button>
+    )
+  }
+  function person(id: string) {
+    return (
+      <span className="person">
+        {id && <Avatar name={gn(id)} i={groupColors.get(id) ?? 0} />}
+        <span title={gn(id)}>{gn(id)}</span>
+      </span>
+    )
+  }
+  function seg() {
+    return (
+      <div className="seg">
+        {filter === 'urgent' && <button className="on">临期与超期 {urgent.length}</button>}
+        {(['all', 'soon', 'late'] as Filter[]).map((k, i) => (
+          <button className={filter === k ? 'on' : ''} key={k} onClick={() => setFilter(k)}>
+            {['全部', '临期', '超期'][i]}{' '}
+            <em>{[active.length, urgent.length - late.length, late.length][i]}</em>
+          </button>
+        ))}
+      </div>
+    )
+  }
+  function noData(label = '暂无项目') {
+    return (
+      <div className="empty">
+        <Files size={30} />
+        <b>{label}</b>
+        {!query && filter === 'all' && (
+          <button className="btn" onClick={create}>
+            <Plus />
+            新建项目
+          </button>
+        )}
+      </div>
+    )
+  }
+  function table(items: Project[], compact = false) {
+    const isPool = page === 'pool' && !query,
+      isDone = page === 'done' && !query
+    return !items.length ? (
+      noData(query ? '没有找到相关项目' : '暂无符合条件的项目')
+    ) : (
+      <div className="tableWrap">
+        <table>
+          <thead>
+            <tr>
+              <th>剧目名称</th>
+              {!compact && <th>编号</th>}
+              <th>{isPool ? '主编' : '导演'}</th>
+              {!compact && <th>编剧</th>}
+              <th>集数</th>
+              {!compact && <th>起算日</th>}
+              <th>{isPool ? '文件' : isDone ? '交片日期' : '截止日期'}</th>
+              <th>{compact ? '剩余时间' : '状态'}</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((p) => (
+              <tr key={p.id} onClick={() => openProject(p)}>
+                <td>
+                  <div className="titleCell">
+                    <Poster n={p.art} />
+                    <div>
+                      <strong>{p.title}</strong>
+                      {p.files.some((f) => missing.includes(f.id)) ? (
+                        <small className="red">文件丢失</small>
+                      ) : compact ? (
+                        <small>{p.code || '未编号'}</small>
+                      ) : (
+                        <small>
+                          {p.files.some((f) => f.translation)
+                            ? '含翻译本'
+                            : tasks(p)
+                                .filter((t) => t.group !== 's')
+                                .map(
+                                  (t) =>
+                                    gn(t.group) +
+                                    ' ' +
+                                    ownerName(db, t) +
+                                    ' ' +
+                                    helperNames(db, t) +
+                                    ' ' +
+                                    scopeLabel(t),
+                                )
+                                .join(' · ')}
+                        </small>
+                      )}
+                    </div>
+                  </div>
+                </td>
+                {!compact && <td>{p.code || '—'}</td>}
+                <td>{isPool ? p.chief || '—' : p.formerDirector || person(p.dir)}</td>
+                {!compact && <td>{p.writer || '—'}</td>}
+                <td>{p.episodes} 集</td>
+                {!compact && <td>{p.start}</td>}
+                <td>
+                  {isPool
+                    ? p.files.length + ' 份'
+                    : isDone
+                      ? p.film
+                      : ['pool', 'discard'].includes(p.stage)
+                        ? '—'
+                        : compact
+                          ? fmt(due(p))
+                          : due(p)}
+                </td>
+                <td>
+                  <Chip p={p} />
+                </td>
+                <td>
+                  <button title="项目详情" className="icon">
+                    <ChevronRight />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
+  function dates(small = false) {
+    return (
+      <div className="dates">
+        <button
+          className="icon"
+          title="上一期"
+          onClick={() => setDay(scale === 0 && !small ? add(day, -7) : jump(day, -1))}
+        >
+          <ChevronLeft />
+        </button>
+        <b>
+          {date(day).getFullYear()} 年 {date(day).getMonth() + 1} 月
+        </b>
+        <button
+          className="icon"
+          title="下一期"
+          onClick={() => setDay(scale === 0 && !small ? add(day, 7) : jump(day, 1))}
+        >
+          <ChevronRight />
+        </button>
+      </div>
+    )
+  }
+  function dashboard() {
+    const workload = new Map<string, { count: number; episodes: number }>()
+    let peak = 1
+    for (const p of active) {
+      const row = workload.get(p.dir) ?? { count: 0, episodes: 0 }
+      row.count++
+      row.episodes += p.episodes
+      peak = Math.max(peak, row.count)
+      workload.set(p.dir, row)
+    }
+    const kpis: [string, number, string, Page, Filter][] = [
+      ['待分配剧本', pool.length, '部', 'pool', 'all'],
+      ['正在制作', active.length, '部', 'active', 'all'],
+      ['临期与超期', urgent.length, '部', 'active', 'soon'],
+      [
+        '本月交片',
+        delivered.filter((p) => p.film.slice(0, 7) === now.slice(0, 7)).length,
+        '部',
+        'film',
+        'all',
+      ],
+    ]
+    const filtered = active.filter((p) => matches(p, filter))
+    const upcoming = [
+      ...active.map((p) => ({ p, d: due(p), label: '制作截止' })),
+      ...films.map((p) => ({ p, d: p.film, label: '已交片' })),
+    ].filter((x) => x.d === day)
+    return (
+      <>
+        <div className="heading">
+          <h1>制作总览</h1>
+          <span>
+            <CalendarDays />
+            {now.replace('-', ' 年 ').replace('-', ' 月 ')} 日　星期
+            {weekDays[(date(now).getDay() + 6) % 7]}
+          </span>
+        </div>
+        <div className="kpis">
+          {kpis.map(([title, n, unit, key, f], i) => (
+            <button
+              key={key + i}
+              className={'kpi k' + i}
+              onClick={() => go(key, '', i === 2 ? 'urgent' : f)}
+            >
+              <span>{title}</span>
+              <div>
+                <b>{n}</b> {unit}
+              </div>
+              <Art i={i} />
+            </button>
+          ))}
+        </div>
+        <div className="cols">
+          <section className="card production">
+            <div className="bar">
+              <h2>制作进度</h2>
+              {seg()}
+            </div>
+            {table(filtered.slice(0, 5), true)}
+            <button className="more" onClick={() => go('active', '', filter)}>
+              查看全部制作项目 <ArrowRight />
+            </button>
+          </section>
+          <section className="card mini">
+            <div className="bar">
+              <h2>制作日历</h2>
+              <button title="打开制作排期" className="icon" onClick={() => go('plan', '', 'all', day)}>
+                <ArrowUpRight />
+              </button>
+            </div>
+            <div className="minihead">
+              {dates(true)}
+              <button className="lite" onClick={() => setDay(now)}>
+                今天
+              </button>
+            </div>
+            <div className="month">
+              {weekDays.map((w) => (
+                <label key={w}>{w}</label>
+              ))}
+              {monthDays(day).map((d) => (
+                <button
+                  key={d}
+                  onClick={() => setDay(d)}
+                  className={
+                    (day === d ? 'selected ' : '') +
+                    (d === now ? 'today ' : '') +
+                    (first(day) !== first(d) ? 'out' : '')
+                  }
+                >
+                  <span>{+d.slice(-2)}</span>
+                  <div>
+                    {active.some((p) => due(p) === d) && <i />}
+                    {films.some((p) => p.film === d) && <i className="green" />}
+                  </div>
+                </button>
+              ))}
+            </div>
+            <div className="legend">
+              <i />
+              制作截止
+              <i className="green" />
+              已交片
+            </div>
+            <div className="events">
+              <b>{fmt(day)} 日程</b>
+              {upcoming.length ? (
+                upcoming.map(({ p, label }) => (
+                  <button key={p.id} onClick={() => openProject(p)}>
+                    {p.title}
+                    <small>{label}</small>
+                  </button>
+                ))
+              ) : (
+                <span>当天暂无日程</span>
+              )}
+            </div>
+          </section>
+        </div>
+        <section className="card load">
+          <div className="bar">
+            <h2>导演工作量</h2>
+            <button className="link" onClick={() => go('plan')}>
+              查看排期 <ArrowRight />
+            </button>
+          </div>
+          {!dirs.length && <div className="group-empty">{newGroupButton('d')}</div>}
+          <div className="workload">
+            {dirs.map((g) => {
+              const { count, episodes } = workload.get(g.id) ?? { count: 0, episodes: 0 }
+              return (
+                <button key={g.id} onClick={() => go('active', g.id)}>
+                  {person(g.id)}
+                  <b>{count} 部</b>
+                  <div>
+                    <div
+                      style={{
+                        width: (100 * count) / peak + '%',
+                        background: colors[groupColors.get(g.id) ?? 0],
+                      }}
+                    />
+                  </div>
+                  <small>共 {episodes} 集</small>
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      </>
+    )
+  }
+  function newGroupButton(k: GroupKind) {
+    return (
+      <button className="btn add-group" onClick={() => edit({ type: 'add', kind: k, name: '' })}>
+        <Plus />
+        添加{groupLabels[k]}
+      </button>
+    )
+  }
+  function managePeople(id: string) {
+    return (
+      <button
+        className="btn manage-people"
+        title={'管理成员 ' + gn(id)}
+        onClick={() => edit({ type: 'members', group: id, name: '' })}
+      >
+        <UserRoundPlus />
+        管理成员（{roster(db, id).length}）
+      </button>
+    )
+  }
+  function groupTabs(k: GroupKind) {
+    return (
+      <div className="tabs">
+        {k === 'd' && (
+          <button className={!selected ? 'on' : ''} onClick={() => setGroup('')}>
+            全部导演
+          </button>
+        )}
+        {calendarGroups(db, k).map((g) => (
+          <button
+            key={g.id}
+            className={selected === g.id ? 'on' : ''}
+            onClick={() => {
+              setGroup(g.id)
+              filterMember('')
+            }}
+          >
+            {g.name}
+          </button>
+        ))}
+        {newGroupButton(k)}
+        {selected && !isPending(selected) && (
+          <button
+            className="delete-active"
+            title={'删除' + gn(selected)}
+            onClick={() => edit({ type: 'remove', id: selected, target: '' })}
+          >
+            <Trash2 />
+            删除{groupLabels[k]}
+          </button>
+        )}
+      </div>
+    )
+  }
+  function listPage() {
+    const items = query
+      ? results
+      : page === 'active'
+        ? active.filter((p) => (!selected || p.dir === selected) && matches(p, filter))
+        : inStage(page as Stage)
+    return (
+      <>
+        <div className="heading">
+          <h1>
+            {query ? '搜索结果' : pages[page]} <small>{items.length} 部</small>
+          </h1>
+          {!query && page === 'active' ? (
+            seg()
+          ) : (
+            <button className="btn" onClick={create}>
+              <Plus />
+              新建项目
+            </button>
+          )}
+        </div>
+        {!query && page === 'pool' && (
+          <div className="dropzone">
+            <div className="bubble">
+              <FolderInput />
+            </div>
+            <div>
+              <b>拖入剧本，或点击右侧导入</b>
+              <p>按 AIGC 编号合并原稿与翻译本，按导演名或别名自动分配。支持 PDF、Word、TXT 等。</p>
+            </div>
+            <button className="btn" onClick={() => importBatch()}>
+              <Upload />
+              选择文件
+            </button>
+          </div>
+        )}
+        {!query && page === 'active' && groupTabs('d')}
+        <section className="card">{table(items)}</section>
+      </>
+    )
+  }
+  function calendar() {
+    const plan = page === 'plan',
+      film = page === 'film',
+      scope = plan ? 's' : film ? 'film' : selected
+    const people = roster(db, scope)
+    const showing =
+      memberFilter === 'none' || people.some((m) => m.id === memberFilter) ? memberFilter : ''
+    const accepts = (t: Task) =>
+      !department || !showing || (showing === 'none' ? !t.assignee : participants(t).includes(showing))
+    const weeks = scale === 0 ? [range(monday(day), 7)] : null
+    const grids = weeks || Array.from({ length: scale }, (_, i) => monthDays(jump(day, i)))
+    const openMark = (d: string) => {
+      const key = (plan ? 's' + selected : scope) + ':' + d,
+        m = db.marks[key]
+      edit({
+        type: 'mark',
+        key,
+        day: d,
+        text: m?.text || '',
+        color: m?.color || colors[0],
+        actual: film && date(d).getDay() === 0 ? String(db.actual[d] ?? '') : undefined,
+      })
+    }
+    const display = (p: Project) =>
+      plan
+        ? ['active', 'film', 'done'].includes(p.stage) && (!selected || p.dir === selected)
+        : film
+          ? films.includes(p)
+          : p.stage !== 'discard' && p.stage !== 'pool'
+    const paste = (d: string) => {
+      if (!clip || clip.group !== scope || !find(clip.pid) || !display(find(clip.pid)))
+        return toast('请先在当前组复制项目')
+      commit('已粘贴排期', (b) => b.tasks.push({ ...relocate(clip, d), id: uid() }))
+    }
+    const copy = (p: Project, d: string, t?: Task) => {
+      setClip(t || { id: uid(), group: scope, pid: p.id, day: d, done: false, notes: '' })
+      toast('已复制，在目标日期右键或点击粘贴')
+    }
+    function shift(d: string, raw: string) {
+      if (!raw) return
+      const [id, tid] = raw.split(':')
+      const p = find(id)
+      if (!p || !display(p)) return
+      update(p, '调整日期至 ' + d, (b, q) => {
+        if (tid) {
+          const t = b.tasks.find((t) => t.id === tid && t.group === scope)
+          if (t) Object.assign(t, relocate(t, d))
+        } else if (film) q.film = d
+        else if (plan) q.schedule = d
+      })
+    }
+    function event(p: Project, d: string, t?: Task) {
+      const muted = plan && p.stage !== 'active'
+      const del = () => {
+        if (t) commit('删除排期副本', (b) => (b.tasks = b.tasks.filter((x) => x.id !== t.id)))
+        else if (plan) update(p, '从排期隐藏', (_, q) => (q.schedule = ''))
+        else update(p, '从交片日历隐藏', (_, q) => (q.hidden = true))
+      }
+      return (
+        <div
+          key={t?.id || p.id}
+          draggable
+          className={'entry ' + (muted ? 'muted' : t?.done || film ? 'complete' : '')}
+          title={p.title + ' ' + (t && !plan ? ownerName(db, t) + ' · ' : '') + (t?.notes || p.notes)}
+          onDragStart={(e) => {
+            e.stopPropagation()
+            e.dataTransfer.setData('text/plain', p.id + ':' + (t?.id || ''))
+          }}
+          onContextMenu={(e) => {
+            if (!film) {
+              e.preventDefault()
+              e.stopPropagation()
+              copy(p, d, t)
+            }
+          }}
+          onClick={(e) => {
+            e.stopPropagation()
+            if (t && !plan) edit({ type: 'task', t: { ...t } })
+            else openProject(p)
+          }}
+        >
+          <b>{p.title}</b>
+          {department && t && scopeLabel(t) && <small>{scopeLabel(t)}</small>}
+          <small>
+            {plan
+              ? directorName(p) + (t ? ' · 副本' : '')
+              : film
+                ? p.episodes + ' 集'
+                : [ownerName(db, t!), helperNames(db, t!), teamStatus(t!)].filter(Boolean).join(' · ')}
+          </small>
+          {(plan || film) && (
+            <button
+              title="从日历移除"
+              onClick={(e) => {
+                e.stopPropagation()
+                confirm(
+                  '从日历移除？',
+                  film
+                    ? '仅隐藏日历条目，仍计入交片统计。可在项目详情恢复。'
+                    : '项目记录会保留，可在项目详情重新设置日期。',
+                  del,
+                )
+              }}
+            >
+              <X />
+            </button>
+          )}
+        </div>
+      )
+    }
+    return (
+      <>
+        <div className="heading">
+          <h1>{pages[page]}</h1>
+          <div className="row">
+            {film && (
+              <button className="btn" onClick={() => setMenu(menu === 'list' ? '' : 'list')}>
+                {menu === 'list' ? '日历视图' : '待结项列表'}
+              </button>
+            )}
+            <button className="btn" onClick={() => setDay(now)}>
+              今天
+            </button>
+            {dates()}
+            <select aria-label="排期视图" value={scale} onChange={(e) => setScale(+e.target.value)}>
+              {(plan ? [0, 1, 2, 3, 6, 12] : [0, 1]).map((n) => (
+                <option key={n} value={n}>
+                  {n === 0 ? '周视图' : n === 1 ? '月视图' : n + ' 个月'}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        {!film && groupTabs(page === 'a' || page === 'e' ? page : 'd')}
+        {department && selected && !isPending(selected) && (
+          <div className="roster-bar">
+            <Users />
+            <b>{gn(selected)}</b>
+            <select
+              aria-label="按负责人筛选"
+              value={showing}
+              onChange={(v) => filterMember(v.target.value)}
+            >
+              <option value="">全部负责人</option>
+              <option value="none">未指定成员</option>
+              {people.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+            {!people.length && <small>添加成员后即可派单到人</small>}
+            {people.length > 0 && (
+              <button
+                className="btn"
+                onClick={() =>
+                  edit({
+                    type: 'week',
+                    group: selected,
+                    day: first(day) === first(today()) ? today() : day,
+                  })
+                }
+              >
+                每周负荷
+              </button>
+            )}
+            {managePeople(selected)}
+          </div>
+        )}
+        {department && !selected ? (
+          <section className="card empty">
+            <Users />
+            尚未添加{pages[page]}，请先添加分组。
+          </section>
+        ) : film && menu === 'list' ? (
+          <section className="card">{table(inStage('film'))}</section>
+        ) : (
+          <>
+            <p className="hint">
+              {plan
+                ? '拖动调整展示日期，起算日保持不变。灰色表示已交片。右键复制或粘贴。'
+                : film
+                  ? '拖动调整交片日，点击周日登记实际集数。已结项剧目也计入统计。'
+                  : '点击任务可拆分集数、设置工时和协作成员。右键复制或粘贴。'}
+              {' 点击空白日期添加标注。'}
+            </p>
+            {grids.map((cells, i) => (
+              <section key={i} className={'card calendar ' + (scale > 1 ? 'dense' : '')}>
+                {scale > 1 && <h2>{jump(day, i).slice(0, 7)}</h2>}
+                <div className="calgrid">
+                  {weekDays.map((w) => (
+                    <label key={w}>周{w}</label>
+                  ))}
+                  {cells.map((d) => {
+                    const mark = db.marks[(plan ? 's' + selected : scope) + ':' + d],
+                      out = scale > 0 && first(d) !== jump(day, i)
+                    const canPaste = !film && clip?.group === scope
+                    return (
+                      <div
+                        key={d}
+                        className={'cell ' + (out ? 'out ' : '') + (now === d ? 'today' : '')}
+                        onClick={() => openMark(d)}
+                        onContextMenu={(e) => {
+                          if (canPaste) {
+                            e.preventDefault()
+                            paste(d)
+                          }
+                        }}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => {
+                          e.preventDefault()
+                          shift(d, e.dataTransfer.getData('text/plain'))
+                        }}
+                      >
+                        <div className="day">
+                          <b>{scale === 0 ? fmt(d) : +d.slice(-2)}</b>
+                          {canPaste && (
+                            <button
+                              title="粘贴"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                paste(d)
+                              }}
+                            >
+                              <ClipboardPaste />
+                            </button>
+                          )}
+                        </div>
+                        {mark && (
+                          <div
+                            className="mark"
+                            style={{ color: mark.color, background: mark.color + '16' }}
+                          >
+                            {mark.text || '●'}
+                          </div>
+                        )}
+                        {(plan || film) &&
+                          all
+                            .filter((p) => display(p) && (plan ? p.schedule : p.film) === d)
+                            .map((p) => event(p, d))}
+                        {!film &&
+                          db.tasks
+                            .filter(
+                              (t) =>
+                                t.group === scope &&
+                                accepts(t) &&
+                                t.day <= d &&
+                                (t.end || t.day) >= d &&
+                                find(t.pid) &&
+                                display(find(t.pid)),
+                            )
+                            .map((t) => event(find(t.pid), d, t))}
+                        {film && date(d).getDay() === 0 && (
+                          <small className="weekly">
+                            提交 {weekTotal(db, d)} 集 · 实际 {db.actual[d] ?? '—'}
+                          </small>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </section>
+            ))}
+          </>
+        )}
+      </>
+    )
+  }
+  function tools() {
+    if (page === 'logs')
+      return (
+        <>
+          <div className="heading">
+            <h1>操作日志</h1>
+          </div>
+          <section className="card">
+            {db.logs.length
+              ? db.logs.map((l, i) => (
+                  <div className="setting" key={i}>
+                    <Clock3 />
+                    <small>{l.time}</small>
+                    <div className="history-line">
+                      {l.text}
+                      {!!l.changes?.length && (
+                        <details>
+                          <summary>查看 {l.changes.length} 条改派记录</summary>
+                          {l.changes.map((c) => (
+                            <p key={c.after.id}>{c.description}</p>
+                          ))}
+                        </details>
+                      )}
+                    </div>
+                    {l.changes?.length ? (
+                      canUndo(db, l) ? (
+                        <button
+                          className="btn"
+                          onClick={() => commit('撤销改派 · ' + l.text, (b) => undoDispatch(b, i))}
+                        >
+                          撤销改派
+                        </button>
+                      ) : (
+                        <small>{l.undone ? '已撤销' : '任务或名单已变更'}</small>
+                      )
+                    ) : null}
+                  </div>
+                ))
+              : noData('还没有操作记录')}
+          </section>
+        </>
+      )
+    if (page === 'settings')
+      return (
+        <>
+          <div className="heading">
+            <h1>工作室设置</h1>
+          </div>
+          <p className="hint">点击「管理成员」维护各组名单。派单时可直接指定组内负责人。</p>
+          {(['d', 'a', 'e'] as const).map((k) => {
+            const entries = calendarGroups(db, k)
+            const count = groups(db, k).length
+            return (
+              <section className="card group-card" key={k}>
+                <div className="bar">
+                  <h2>
+                    {groupLabels[k]} <small>{count}</small>
+                  </h2>
+                  {newGroupButton(k)}
+                  {selected && !isPending(selected) && (
+                    <button
+                      className="delete-active"
+                      title={'删除' + gn(selected)}
+                      onClick={() => edit({ type: 'remove', id: selected, target: '' })}
+                    >
+                      <Trash2 />
+                      删除{groupLabels[k]}
+                    </button>
+                  )}
+                </div>
+                {!count && <p className="group-empty">尚未添加{groupLabels[k]}，点击右上方按钮添加。</p>}
+                {entries.map((g) => {
+                  const pending = isPending(g.id)
+                  return (
+                    <div className="setting" key={g.id}>
+                      {person(g.id)}
+                      <span className="aliases">
+                        {pending
+                          ? '保留原任务和标注，可整体转交'
+                          : g.aliases.length
+                            ? '曾用名　' + g.aliases.join('、')
+                            : ''}
+                      </span>
+                      {!pending && k !== 'd' && managePeople(g.id)}
+                      {pending ? (
+                        count > 0 && (
+                          <button
+                            className="btn"
+                            onClick={() => edit({ type: 'remove', id: g.id, target: '' })}
+                          >
+                            转交待分配任务
+                          </button>
+                        )
+                      ) : (
+                        <>
+                          <button
+                            className="btn"
+                            onClick={() => edit({ type: 'rename', id: g.id, name: g.name })}
+                          >
+                            <PenLine />
+                            修改名称
+                          </button>
+                          <button
+                            className="danger remove"
+                            title={'删除' + g.name}
+                            onClick={() => edit({ type: 'remove', id: g.id, target: '' })}
+                          >
+                            <Trash2 />
+                            删除
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )
+                })}
+              </section>
+            )
+          })}
+        </>
+      )
+    function row(I: LucideIcon, title: string, desc: string, action: string, fn: () => void) {
+      return (
+        <div className="setting">
+          <I />
+          <div>
+            <b>{title}</b>
+            <p>{desc}</p>
+          </div>
+          <button className="btn" onClick={fn}>
+            {action}
+          </button>
+        </div>
+      )
+    }
+    return (
+      <>
+        <div className="heading">
+          <h1>数据管理</h1>
+        </div>
+        {example && (
+          <section className="card">
+            {row(
+              HardDrive,
+              '正在浏览示例工作室',
+              '示例修改仅在本次浏览有效。切换后即可管理本地文件。',
+              '进入正式工作区',
+              () => start(false),
+            )}
+          </section>
+        )}
+        <section className="card">
+          {row(
+            FileSpreadsheet,
+            '导出 Excel 工作簿',
+            '包含项目清单、任务明细、成员分工和周交片，可按列筛选。',
+            '导出 Excel',
+            exportExcel,
+          )}
+          {row(
+            Download,
+            '导出项目清单',
+            '导出当前工作室的所有剧目、分工、起算日、交片日和备注。',
+            '导出 CSV',
+            exportData,
+          )}
+          {!example && (
+            <>
+              <input
+                ref={picker}
+                type="file"
+                hidden
+                accept=".xlsx,.json"
+                aria-label="选择导入清单"
+                onChange={(e) => {
+                  const f = e.target.files?.[0]
+                  e.target.value = ''
+                  if (f) importLedger(f)
+                }}
+              />
+              {row(
+                Upload,
+                '导入 Excel 或原版记录',
+                '使用导出的 .xlsx 作为模板，或选择原版 1.17 的 state.json。预览后新增，保留现有项目。',
+                '导入清单',
+                () => (native ? importLedger() : picker.current?.click()),
+              )}
+              {native && (
+                <div className="setting">
+                  <Database />
+                  <div>
+                    <b>本地数据库 · SQLite</b>
+                    <p>正式数据自动保存。交接时请使用完整备份，包含成员、任务和关联文件。</p>
+                  </div>
+                </div>
+              )}
+              {row(FolderOpen, '剧本管理目录', root, '打开目录', () =>
+                run(async () => {
+                  await io('open', 'root')
+                }),
+              )}
+              {row(
+                FolderInput,
+                '剧本池收件目录',
+                '将文档放在此目录顶层后点刷新。按文件内容去重，原件保留。',
+                '打开剧本池',
+                () =>
+                  run(async () => {
+                    await io('open', 'inbox')
+                  }),
+              )}
+              {row(
+                CalendarClock,
+                '自动接收剧本',
+                '每 5 秒检查剧本池顶层，文件列表连续两次稳定后自动导入。',
+                watch ? '关闭自动接收' : '开启自动接收',
+                () => {
+                  localStorage.setItem('watch', watch ? 'off' : 'on')
+                  setWatch(!watch)
+                },
+              )}
+              {row(
+                RefreshCw,
+                '更换管理目录',
+                '在所选位置新建子目录，复制已关联剧本。原目录保留。',
+                '选择位置',
+                () => commit('更换管理目录', () => {}, false, 'root'),
+              )}
+              {row(
+                Database,
+                '完整备份',
+                '将当前项目数据和已关联文件复制到新备份目录。',
+                '创建备份',
+                () =>
+                  run(async () => {
+                    const dest = await io('backup')
+                    if (dest) toast('备份已保存到 ' + dest)
+                  }),
+              )}
+            </>
+          )}
+        </section>
+        {!example && <Recovery done={recovered} />}
+      </>
+    )
+  }
+  function dialog(e: Editor) {
+    function modal(
+      title: string,
+      children: ReactNode,
+      submit: () => void,
+      button = '保存',
+      wide = false,
+      extra?: ReactNode,
+    ) {
+      return (
+        <div
+          className="shade"
+          onMouseDown={(ev) => {
+            if (ev.target === ev.currentTarget) edit(null)
+          }}
+        >
+          <form
+            role="dialog"
+            aria-label={title}
+            className={'modal ' + (wide ? 'wide' : '')}
+            onSubmit={(ev) => {
+              ev.preventDefault()
+              submit()
+            }}
+          >
+            <div className="bar">
+              <h2>{title}</h2>
+              <button className="icon" type="button" onClick={() => edit(null)}>
+                <X />
+              </button>
+            </div>
+            <div className="body">{children}</div>
+            <footer>
+              {extra}
+              <span style={{ flex: 1 }} />
+              <button
+                type="button"
+                className="btn"
+                onClick={() => edit(e.type === 'preview' ? e.previous : null)}
+              >
+                {e.type === 'preview'
+                  ? '返回修改'
+                  : (e.type === 'members' && !e.id) || e.type === 'week'
+                    ? '关闭'
+                    : '取消'}
+              </button>
+              {button && (
+                <button className="btn primary" disabled={busy}>
+                  {button}
+                </button>
+              )}
+            </footer>
+          </form>
+        </div>
+      )
+    }
+    if (e.type === 'import') {
+      const { db: draft, lines, summary, warnings, changed } = e.preview
+      return modal(
+        '导入预览 · ' + e.source,
+        <>
+          <strong>{summary}</strong>
+          <small>
+            {e.source === '剧本文档'
+              ? '确认后写入正式工作室。'
+              : '只导入记录。关联文件名写入备注，剧本原件需另行导入。已有编号不会被覆盖。'}
+          </small>
+          {!!warnings.length && (
+            <div className="warning">
+              <b>{warnings.length} 条提示</b>
+              {warnings.map((w, i) => (
+                <div key={i}>{w}</div>
+              ))}
+            </div>
+          )}
+          {lines.map((l, i) => (
+            <div key={i} className="change-line">
+              {l}
+            </div>
+          ))}
+        </>,
+        () => {
+          if (changed)
+            commit(
+              summary,
+              (b) => {
+                if (b.rev !== draft.rev) throw Error('数据已变更，请重新预览')
+                Object.assign(b, structuredClone(draft))
+              },
+              true,
+            )
+        },
+        changed ? '确认导入' : '',
+        true,
+      )
+    }
+    if (e.type === 'confirm') return modal(e.title, <p>{e.body}</p>, e.act, '确认')
+    if (e.type === 'preview')
+      return modal(
+        '核对派单',
+        <>
+          {e.changes.length > 0 && (
+            <>
+              <p>将调整以下 {e.changes.length} 条任务，保存后可在「操作日志」撤销改派。</p>
+              {e.changes.map((c) => (
+                <div className="change-line" key={c.after.id}>
+                  {c.description}
+                </div>
+              ))}
+            </>
+          )}
+          {e.alerts.length > 0 && <div className="warning">排期提示 · {e.alerts.join('。')}</div>}
+        </>,
+        e.act,
+        '确认派单',
+        true,
+      )
+    if (e.type === 'week')
+      return modal(
+        gn(e.group) + ' · 每周负荷',
+        <Weekly
+          db={db}
+          group={e.group}
+          day={e.day}
+          onDay={(day) => edit({ ...e, day })}
+          onMember={(m) =>
+            edit({ type: 'members', group: e.group, id: m.id, name: m.name, capacity: m.capacity })
+          }
+          onEdit={(t) => edit({ type: 'task', t: { ...t } })}
+        />,
+        () => edit(null),
+        '',
+        true,
+      )
+    if (e.type === 'members') {
+      const list = roster(db, e.group)
+      const clean: Editor = { type: 'members', group: e.group, name: '' }
+      const member = list.find((m) => m.id === e.id)
+      return modal(
+        gn(e.group) + ' · 成员管理',
+        <>
+          <label>
+            {member ? '修改成员姓名' : '成员姓名'}
+            <input
+              autoFocus
+              maxLength={40}
+              required
+              placeholder="输入组内成员姓名"
+              value={e.name}
+              onChange={(ev) => edit({ ...e, name: ev.target.value })}
+            />
+          </label>
+          <label>
+            每周可用工时（小时）
+            <input
+              type="number"
+              min={0}
+              max={168}
+              step={0.5}
+              required
+              value={e.capacity ?? 40}
+              onChange={(v) => edit({ ...e, capacity: +v.target.value })}
+            />
+          </label>
+          <div className="people-list">
+            {list.length === 0 && <p>添加成员后，可以在项目详情和任务日历中指定负责人。</p>}
+            {list.map((m, i) => {
+              const w = workload(db, m, today())
+              return (
+                <div key={m.id} className="member-row">
+                  <Avatar name={m.name} i={i} />
+                  <div>
+                    <b>{m.name}</b>
+                    <small>
+                      本周 {w.used}/{w.cap} 小时 · 执行 {w.open} · 暂停 {w.paused} · 完成 {w.done}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon"
+                    title={'修改成员 ' + m.name}
+                    onClick={() => edit({ ...e, id: m.id, name: m.name, capacity: m.capacity })}
+                  >
+                    <PenLine />
+                  </button>
+                  <button
+                    type="button"
+                    className="danger remove"
+                    title={'删除成员 ' + m.name}
+                    onClick={() => edit({ type: 'removeMember', id: m.id, target: '' })}
+                  >
+                    <Trash2 />
+                    删除
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        </>,
+        () =>
+          commit(
+            gn(e.group) + (member ? ' · 更新成员 ' : ' · 添加成员 ') + e.name.trim(),
+            (b) => {
+              saveMember(b, e.group, e.name, e.id).capacity = e.capacity ?? 40
+            },
+            false,
+            'save',
+            clean,
+          ),
+        member ? '保存成员' : '添加成员',
+        false,
+        member ? (
+          <button className="link" type="button" onClick={() => edit(clean)}>
+            返回添加
+          </button>
+        ) : undefined,
+      )
+    }
+    if (e.type === 'removeMember') {
+      const member = db.members.find((m) => m.id === e.id)!
+      const tasks = db.tasks.filter((t) => participants(t).includes(e.id))
+      const pending = tasks.filter((t) => !t.done).length
+      const people = roster(db, member.group).filter((m) => m.id !== e.id)
+      return modal(
+        '删除成员「' + member.name + '」',
+        <>
+          <p>
+            从{gn(member.group)}移除该成员。{tasks.length - pending}{' '}
+            条已完成任务保留原署名，任务日期和备注不变。
+          </p>
+          {pending > 0 && (
+            <label>
+              {pending} 条未完成任务
+              <select value={e.target} onChange={(v) => edit({ ...e, target: v.target.value })}>
+                <option value="">留在本组，改为待指派</option>
+                {people.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    转交给 {m.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </>,
+        () =>
+          commit(
+            '移除成员 ' +
+              member.name +
+              (e.target ? ' · 转交给 ' + people.find((m) => m.id === e.target)?.name : ''),
+            (b) => removeMember(b, e.id, e.target),
+            false,
+            'save',
+            { type: 'members', group: member.group, name: '' },
+          ),
+        '确认删除',
+      )
+    }
+    if (e.type === 'add') {
+      const label = groupLabels[e.kind]
+      return modal(
+        '添加' + label,
+        <label>
+          {label}名称
+          <input
+            autoFocus
+            maxLength={30}
+            required
+            placeholder={'请输入' + label + '名称'}
+            value={e.name}
+            onChange={(ev) => edit({ ...e, name: ev.target.value })}
+          />
+        </label>,
+        () =>
+          commit('已添加' + label + ' · ' + e.name.trim(), (b) => {
+            addGroup(b, e.kind, e.name)
+          }),
+        '添加',
+      )
+    }
+    if (e.type === 'remove') {
+      const k = e.id[0] as GroupKind
+      const pending = isPending(e.id)
+      const dir = k === 'd'
+      const label = groupLabels[k]
+      const name = gn(e.id)
+      const { work, marks, history } = groupUsage(db, e.id)
+      const hasWork = !!(work || marks || roster(db, e.id).length)
+      const targets = groups(db, k).filter((g) => g.id !== e.id)
+      const outcome = e.target ? '转交给 ' + gn(e.target) : dir ? '退回剧本池' : '转入待分配'
+      return modal(
+        pending ? '转交待分配任务' : '删除' + label + '「' + name + '」',
+        <>
+          {!dir && roster(db, e.id).length > 0 && (
+            <p>
+              {roster(db, e.id).length} 名成员
+              {e.target ? '随组转交，同名自动加序号' : '将从名单移除，任务保留原负责人姓名'}。
+            </p>
+          )}
+          {!hasWork && !history && <p>删除后将从分配列表中移除「{name}」及其曾用名。</p>}
+          {hasWork && (
+            <>
+              <p>
+                关联 {work} {dir ? '部剧目' : '条任务'}、{marks} 条日期标注。
+                {pending ? '' : '删除后请按以下方式处理。'}
+              </p>
+              <label>
+                {pending ? '接收分组' : '关联记录处理方式'}
+                <select
+                  required={pending}
+                  value={e.target}
+                  onChange={(v) => edit({ ...e, target: v.target.value })}
+                >
+                  <option value="">
+                    {pending
+                      ? '请选择接收分组'
+                      : dir
+                        ? '制作中项目退回剧本池，标注并入总排期'
+                        : '移至本部门「待分配」'}
+                  </option>
+                  {targets.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      转交给 {g.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p>
+                {dir
+                  ? '保留文件、起算日和部门任务。退回中的项目仍在退回箱。'
+                  : '保留任务日期、状态和备注。'}
+                同日标注合并显示。
+              </p>
+            </>
+          )}
+          {!!history && <p>另有 {history} 部已交片或已结项剧目，将保留原导演署名。</p>}
+        </>,
+        () =>
+          commit(
+            (pending ? label + '待分配' : '已删除' + label + ' · ' + name) +
+              (hasWork ? ' · ' + outcome : ''),
+            (b) => removeGroup(b, e.id, e.target),
+          ),
+        pending ? '确认转交' : '确认删除',
+      )
+    }
+    if (e.type === 'rename')
+      return modal(
+        '修改名称',
+        <label>
+          组别或负责人
+          <input
+            autoFocus
+            required
+            maxLength={30}
+            value={e.name}
+            onChange={(ev) => edit({ ...e, name: ev.target.value })}
+          />
+        </label>,
+        () => commit('更新组名为 ' + e.name, (b) => rename(b, e.id, e.name.trim())),
+      )
+    if (e.type === 'mark')
+      return modal(
+        e.day + ' · 日历标注',
+        <>
+          <label>
+            日期备注
+            <textarea autoFocus value={e.text} onChange={(v) => edit({ ...e, text: v.target.value })} />
+          </label>
+          <div className="swatches">
+            {colors.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => edit({ ...e, color: c })}
+                style={{ background: c }}
+              >
+                {e.color === c && <Check />}
+              </button>
+            ))}
+          </div>
+          {e.actual !== undefined && (
+            <label>
+              本周实交集数（已登记提交 {weekTotal(db, e.day)} 集）
+              <input
+                type="number"
+                min={0}
+                value={e.actual}
+                onChange={(v) => edit({ ...e, actual: v.target.value })}
+              />
+            </label>
+          )}
+        </>,
+        () =>
+          commit('更新日历 ' + e.day, (b) => {
+            b.marks[e.key] = { text: e.text, color: e.color }
+            if (e.actual !== undefined) {
+              if (e.actual === '') delete b.actual[e.day]
+              else b.actual[e.day] = +e.actual
+            }
+          }),
+        '保存',
+        false,
+        <button
+          type="button"
+          className="danger"
+          onClick={() => commit('清除标注', (b) => delete b.marks[e.key])}
+        >
+          移除标注
+        </button>,
+      )
+    if (e.type === 'task') {
+      const t = e.t
+      const change = (a: Partial<Task>) => edit({ ...e, t: { ...t, ...a } })
+      return modal(
+        (e.newStep ? '新增工序 · ' : '') + gn(t.group) + ' · ' + find(t.pid).title,
+        <>
+          <TaskFields
+            db={db}
+            t={t}
+            change={change}
+            key={t.id}
+            split={
+              e.newStep
+                ? undefined
+                : (cut) => commit('拆分任务 · ' + find(t.pid).title, (b) => splitTask(b, t, cut))
+            }
+          />
+          {!e.newStep && (
+            <div className="row">
+              <button
+                className="btn"
+                type="button"
+                onClick={() =>
+                  edit({
+                    type: 'task',
+                    newStep: true,
+                    t: {
+                      ...t,
+                      id: uid(),
+                      step: '',
+                      done: false,
+                      notes: '',
+                      formerAssignee: undefined,
+                      formerHelpers: undefined,
+                    },
+                  })
+                }
+              >
+                <Plus />
+                新增工序
+              </button>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => {
+                  setClip(t)
+                  toast('已复制任务')
+                  edit(null)
+                }}
+              >
+                <Copy />
+                复制任务
+              </button>
+              <small>新工序沿用当前分工和排期，原任务保持不变。</small>
+            </div>
+          )}
+        </>,
+        () =>
+          commit((e.newStep ? '新增工序' : '更新任务') + ' · ' + find(t.pid).title, (b) => {
+            if (e.newStep) {
+              if (!t.step?.trim()) throw Error('请先填写新工序名称')
+              b.tasks.push(t)
+            } else
+              Object.assign(
+                b.tasks.find((x) => x.id === t.id)!,
+                t,
+              )
+          }),
+        e.newStep ? '创建工序' : '保存',
+        true,
+        !e.newStep && (
+          <button
+            type="button"
+            className="danger"
+            onClick={() =>
+              confirm('删除任务？', '仅删除这一条任务，其他任务和日期标注都将保留。', () =>
+                commit('删除任务', (b) => (b.tasks = b.tasks.filter((x) => x.id !== t.id))),
+              )
+            }
+          >
+            删除任务
+          </button>
+        ),
+      )
+    }
+    const p = e.p,
+      patch = (a: Partial<Project>) => edit({ ...e, p: { ...p, ...a } })
+    const isRealNew = example && e.real
+    function field(
+      label: string,
+      k: 'title' | 'code' | 'episodes' | 'chief' | 'writer' | 'schedule' | 'start' | 'film',
+      type = 'text',
+      req = false,
+    ) {
+      return (
+        <label>
+          {label}
+          <input
+            value={type === 'number' && !p[k] ? '' : p[k]}
+            type={type}
+            required={req}
+            min={type === 'number' ? 1 : undefined}
+            max={type === 'number' ? 9999 : undefined}
+            maxLength={120}
+            onChange={(ev) => {
+              const v = ev.target.value
+              patch({
+                [k]: type === 'number' ? +v : v,
+                ...(k === 'start'
+                  ? { locked: true, ...(p.start === p.schedule ? { schedule: v } : {}) }
+                  : {}),
+                ...(k === 'film' ? { hidden: false } : {}),
+              })
+            }}
+          />
+        </label>
+      )
+    }
+    const currentTasks = tasks(p)
+    const save = (dest?: Stage) => {
+      const next = structuredClone(p)
+      next.title = next.title.trim()
+      next.code = projectCode(next.code)
+      if (
+        !next.title ||
+        !next.start ||
+        (['film', 'done'].includes(next.stage) && !next.film) ||
+        !Number.isInteger(next.episodes) ||
+        next.episodes < 1 ||
+        next.episodes > 9999
+      )
+        return toast('请填写剧名、起算日和有效集数')
+      if (dest) move(next, dest)
+      else if (p.dir && p.stage === 'pool') move(next, 'active')
+      if (next.stage === 'active' && !next.dir) return toast('请选择导演')
+      commit(
+        (e.isNew
+          ? '新建项目'
+          : next.stage !== find(p.id)?.stage
+            ? '转入' + stages[next.stage]
+            : '保存项目') +
+          ' · ' +
+          next.title,
+        (b) => {
+          if (next.code && b.projects.some((x) => x.id !== next.id && projectCode(x.code) === next.code))
+            throw Error('编号已被使用，请换一个编号')
+          if (e.isNew) {
+            next.original = next.start
+            b.projects.unshift(next)
+          } else Object.assign(get(b, p.id), next)
+          if (next.stage === 'active' || (next.stage === 'film' && p.stage === 'active')) {
+            dispatch(b, p.id, 'a', e.a, e.aOwner)
+            dispatch(b, p.id, 'e', e.e, e.eOwner)
+          }
+        },
+        e.real,
+      )
+    }
+    function action(label: string, s: Stage) {
+      return (
+        <button className="btn" type="button" onClick={() => save(s)}>
+          {label}
+        </button>
+      )
+    }
+    return modal(
+      e.isNew ? '新建项目' : '项目详情',
+      <>
+        {isRealNew && <div className="notice">新项目将保存到正式工作区，保存后可分配导演。</div>}
+        {!e.isNew && (
+          <div className="summary">
+            <Poster n={p.art} />
+            <h2>{p.title}</h2>
+            <Chip p={p} />
+          </div>
+        )}
+        <div className="formgrid">
+          {field('剧目名称', 'title', 'text', true)}
+          {field('编号', 'code')}
+          {field('总集数', 'episodes', 'number', true)}
+          {field('主编', 'chief')}
+          {field('编剧', 'writer')}
+          {!isRealNew && (
+            <label>
+              导演
+              <select
+                disabled={!['pool', 'active'].includes(p.stage)}
+                value={p.dir}
+                onChange={(v) => patch({ dir: v.target.value })}
+              >
+                {p.stage !== 'active' && <option value="">{p.formerDirector || '未分配'}</option>}
+                {dirs.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {field('制作起算日', 'start', 'date', true)}
+          {field('排期展示日', 'schedule', 'date')}
+          <label>
+            30 天截止日<div className="readonly">{p.start ? due(p) : '—'}</div>
+          </label>
+          {['done', 'film'].includes(p.stage) && field('交片日', 'film', 'date', true)}
+        </div>
+        {!e.isNew && (
+          <div className="meta">
+            原起算日 {p.original}
+            {'　'}
+            {p.locked
+              ? '手动指定日期'
+              : p.files.some((f) => f.translation && f.date)
+                ? '翻译本日期优先'
+                : '按接本日期起算'}
+            {p.hidden && (
+              <button type="button" className="link" onClick={() => patch({ hidden: false })}>
+                恢复交片日历显示
+              </button>
+            )}
+          </div>
+        )}
+        {!isRealNew && p.dir && ['pool', 'active'].includes(p.stage) && (
+          <div className="formgrid two">
+            {(['a', 'e'] as const).map((k) => {
+              const allTasks = currentTasks.filter((t) => t.group.startsWith(k))
+              const ts = allTasks.filter((t) => !t.done)
+              const which = e[k] ?? ts[0]?.group ?? ''
+              const key = k === 'a' ? 'aOwner' : 'eOwner'
+              const chosen = e[key] ?? (ts[0]?.assignee || '')
+              const options = roster(db, which)
+              const mixed = ts.some((t) => t.assignee !== ts[0]?.assignee)
+              return (
+                <div className="dispatch" key={k}>
+                  <label>
+                    {k === 'a' ? '资产分配' : '剪辑分配'}
+                    <select
+                      value={which}
+                      onChange={(v) => edit({ ...e, [k]: v.target.value, [key]: '' })}
+                    >
+                      <option value="">{ts.length ? '移至待分配' : '未分配'}</option>
+                      {ts[0] && isPending(ts[0].group) && <option value={ts[0].group}>待分配</option>}
+                      {groups(db, k).map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    {k === 'a' ? '资产负责人' : '剪辑负责人'}
+                    <select
+                      disabled={!options.length}
+                      value={e[key] === undefined && mixed ? 'multiple' : chosen}
+                      onChange={(v) => edit({ ...e, [key]: v.target.value })}
+                    >
+                      {mixed && e[key] === undefined && (
+                        <option disabled value="multiple">
+                          多人负责 · 保持原分工
+                        </option>
+                      )}
+                      <option value="">
+                        {!which ? '请先选择小组' : !options.length ? '请先在组内添加成员' : '待指派'}
+                      </option>
+                      {options.map((m) => (
+                        <option value={m.id} key={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {ts.length > 0 && <small>修改将应用到 {ts.length} 条未完成任务</small>}
+                  {allTasks.some((t) => t.done) && (
+                    <small>
+                      已完成 ·{' '}
+                      {allTasks
+                        .filter((t) => t.done)
+                        .map(
+                          (t) =>
+                            gn(t.group) +
+                            ' ' +
+                            ownerName(db, t) +
+                            ' ' +
+                            helperNames(db, t) +
+                            ' ' +
+                            scopeLabel(t),
+                        )
+                        .join('、')}
+                    </small>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+        <label>
+          项目备注
+          <textarea
+            placeholder="添加制作要求、交片说明…"
+            value={p.notes}
+            onChange={(v) => patch({ notes: v.target.value })}
+          />
+        </label>
+        {p.files.map((f) => (
+          <button
+            type="button"
+            key={f.id}
+            className="file"
+            onClick={() =>
+              run(async () => {
+                await io('open', f.id)
+              })
+            }
+          >
+            <FileText />
+            {f.name} {missing.includes(f.id) ? ' · 文件丢失' : '↗'}
+          </button>
+        ))}
+        {!e.isNew && (
+          <div className="row actions">
+            {p.stage === 'active' ? (
+              <>
+                {action('提交成片', 'film')}
+                {action('撤回剧本池', 'pool')}
+              </>
+            ) : p.stage === 'film' ? (
+              <>
+                {action('完成结项', 'done')}
+                {p.dir ? action('撤回制作', 'active') : action('撤回剧本池', 'pool')}
+              </>
+            ) : p.stage === 'done' ? (
+              action('撤回至已交片', 'film')
+            ) : null}
+            {['active', 'pool'].includes(p.stage) && action('退回', 'discard')}
+            {p.stage === 'discard' && action('恢复项目', p.previous || 'pool')}
+          </div>
+        )}
+      </>,
+      () => save(),
+      p.stage === 'pool' && p.dir ? '确认分配' : '保存',
+      true,
+      !e.isNew && p.stage === 'discard' && (
+        <button
+          type="button"
+          className="danger"
+          onClick={() =>
+            confirm('删除项目记录？', '将移除项目与相关任务，磁盘上的文件会保留。', () =>
+              commit('删除项目 · ' + p.title, (b) => {
+                b.projects = b.projects.filter((x) => x.id !== p.id)
+                b.tasks = b.tasks.filter((t) => t.pid !== p.id)
+                b.seen = b.seen.filter((h) => !p.files.some((f) => f.hash === h))
+              }),
+            )
+          }
+        >
+          <Trash2 />
+          删除记录
+        </button>
+      ),
+    )
+  }
+
+  if (error)
+    return (
+      <div className="empty failed-load">
+        <AlertCircle />
+        {error}
+        <Recovery done={recovered} failed />
+        <button className="btn" onClick={() => start()}>
+          重试
+        </button>
+      </div>
+    )
+  if (!ready) return <div className="empty">正在读取工作室…</div>
+  return (
+    <div
+      className={'app ' + (fold ? 'fold' : '')}
+      onClick={() => {
+        if (menu && menu !== 'list') setMenu('')
+      }}
+    >
+      <aside>
+        <div className="brand">
+          <div>
+            <Clapperboard />
+          </div>
+          {!fold && <>场记统筹</>}
+        </div>
+        <div className="switch">
+          <button
+            className="space"
+            onClick={(e) => {
+              e.stopPropagation()
+              setMenu(menu === 'space' ? '' : 'space')
+            }}
+          >
+            <span>
+              <Users />
+            </span>
+            {!fold && (
+              <>
+                <b>{example ? '示例工作室' : '我的工作室'}</b>
+                <ChevronsUpDown />
+              </>
+            )}
+          </button>
+          {menu === 'space' && (
+            <div className="popover">
+              <button onClick={() => start(false)}>
+                <HardDrive />
+                我的工作室{!example && <Check />}
+              </button>
+              <button onClick={() => start(true)}>
+                <Users />
+                示例工作室{example && <Check />}
+              </button>
+            </div>
+          )}
+        </div>
+        <nav>
+          <label>工作台</label>
+          {nav('home')}
+          {nav('pool')}
+          {nav('active')}
+          {nav('plan')}
+          <label>协作分组</label>
+          {nav('a')}
+          {nav('e')}
+          <label>交付管理</label>
+          {nav('film')}
+          {nav('done')}
+          {nav('discard')}
+        </nav>
+        <div className="bottom">
+          {nav('logs')}
+          {nav('data')}
+          {nav('settings')}
+        </div>
+      </aside>
+      <main>
+        <header>
+          <button title="切换侧栏" className="icon" onClick={() => setFold(!fold)}>
+            <PanelLeft />
+          </button>
+          <span className="divider" />
+          <span className="crumb">
+            工作台 <ChevronRight /> <b>{query ? '搜索' : pages[page]}</b>
+          </span>
+          <div className="spacer" />
+          <div className="search">
+            <Search />
+            <input
+              ref={input}
+              value={search}
+              onChange={(v) => setSearch(v.target.value)}
+              placeholder="搜索剧名、编号、负责人"
+            />
+            {search ? (
+              <button onClick={() => setSearch('')}>
+                <X />
+              </button>
+            ) : (
+              <kbd>⌘ K</kbd>
+            )}
+          </div>
+          <button className="icon" title="刷新并扫描剧本池" onClick={() => importBatch(undefined, true)}>
+            <RefreshCw />
+          </button>
+          <button className="icon" title="导出 Excel" onClick={exportExcel}>
+            <FileSpreadsheet />
+          </button>
+          <div className="split">
+            <button onClick={() => importBatch()}>
+              <Upload />
+              导入剧本
+            </button>
+            <button
+              title="更多操作"
+              onClick={(e) => {
+                e.stopPropagation()
+                setMenu(menu === 'add' ? '' : 'add')
+              }}
+            >
+              <MoreHorizontal />
+            </button>
+            {menu === 'add' && (
+              <div className="popover">
+                <button onClick={exportData}>
+                  <Download />
+                  导出 CSV
+                </button>
+                <button onClick={create}>
+                  <Plus />
+                  新建项目
+                </button>
+                <button onClick={() => go('data')}>
+                  <Database />
+                  备份与恢复
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
+        <div className="scroll" ref={scroll}>
+          <div className="content">
+            {example && (
+              <div className="demo">
+                <span>
+                  <i />
+                  示例数据，修改仅本次有效
+                </span>
+                <button onClick={() => start(false)}>
+                  进入我的工作室 <ArrowRight />
+                </button>
+              </div>
+            )}
+            {!example && missing.length > 0 && (
+              <div className="notice red">
+                有 {missing.length} 份关联文件丢失，请检查管理目录后刷新。
+              </div>
+            )}
+            {query
+              ? listPage()
+              : page === 'home'
+                ? dashboard()
+                : ['plan', 'a', 'e', 'film'].includes(page)
+                  ? calendar()
+                  : ['settings', 'data', 'logs'].includes(page)
+                    ? tools()
+                    : listPage()}
+          </div>
+        </div>
+      </main>
+      {editor && dialog(editor)}
+      {busy && <div className="working">处理中…</div>}
+      {note && (
+        <div role="status" className="toast" onClick={() => notify('')}>
+          {note}
+        </div>
+      )}
+      {drag && (
+        <div className="drag">
+          <Upload />
+          松开以导入到我的工作室
+        </div>
+      )}
+    </div>
+  )
+}
+createRoot(document.getElementById('root')!).render(<App />)
