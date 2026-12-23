@@ -1,5 +1,16 @@
 import { useEffect, useState } from 'react'
-import { Copy, Download, File, Folder, FolderOpen, RefreshCw, Check, HardDrive } from 'lucide-react'
+import {
+  List,
+  LayoutGrid,
+  Copy,
+  Download,
+  File,
+  Folder,
+  FolderOpen,
+  RefreshCw,
+  Check,
+  HardDrive,
+} from 'lucide-react'
 import { type DB, groupName } from './model'
 import { command, type Peer, type Entry, type Share, peerLabel, size } from './lanApi'
 
@@ -12,6 +23,40 @@ const order = (a: Entry, b: Entry) =>
   Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name, 'zh-CN')
 const localId = 'local'
 
+export function useTiles() {
+  const [tiles, set] = useState(localStorage.getItem('file-view') === 'tiles')
+  return [
+    tiles,
+    (next: boolean) => {
+      set(next)
+      localStorage.setItem('file-view', next ? 'tiles' : 'list')
+    },
+  ] as const
+}
+export function LayoutButtons({ tiles, setTiles }: { tiles: boolean; setTiles: (v: boolean) => void }) {
+  return (
+    <div className="seg viewStyle">
+      <button
+        title="列表"
+        aria-pressed={!tiles}
+        className={!tiles ? 'on' : ''}
+        onClick={() => setTiles(false)}
+      >
+        <List />
+        列表
+      </button>
+      <button
+        title="平铺"
+        aria-pressed={tiles}
+        className={tiles ? 'on' : ''}
+        onClick={() => setTiles(true)}
+      >
+        <LayoutGrid />
+        平铺
+      </button>
+    </div>
+  )
+}
 export function SharedFiles({
   db,
   peers,
@@ -24,6 +69,7 @@ export function SharedFiles({
   online: boolean
   browse: (target: { id: string; path: string[] }) => void
 }) {
+  const [tiles, setTiles] = useTiles()
   const [results, setResults] = useState<Record<string, Result>>({})
   const [query, search] = useState(''),
     [revision, bump] = useState(0),
@@ -79,11 +125,17 @@ export function SharedFiles({
       clearTimeout(timer)
     }
   }, [ids, revision, remoteOnly])
-  async function transfer(id: string, op: 'download' | 'copy', row: Entry) {
+  async function transfer(id: string, op: 'download' | 'copy' | 'preview' | 'open_own', row: Entry) {
     work(true)
     try {
       if (await command(op, { id, path: [], name: row.name, folder: row.folder }))
-        toast(op === 'copy' ? '已复制，可在本机粘贴' : '已保存到本地')
+        toast(
+          op === 'preview'
+            ? '已用默认应用打开缓存副本'
+            : op === 'copy'
+              ? '已复制，可在本机粘贴'
+              : '已保存到本地',
+        )
     } catch (e) {
       toast(String(e))
     } finally {
@@ -118,6 +170,7 @@ export function SharedFiles({
     <section className="card lanPad sharedIndex">
       <div className="lanLine">
         <h2>全部共享文件</h2>
+        <LayoutButtons tiles={tiles} setTiles={setTiles} />
         <small>{groups.reduce((n, g) => n + g.rows.length, 0)} 项</small>
         <div className="spacer" />
         <input
@@ -174,7 +227,7 @@ export function SharedFiles({
             </div>
             {result?.error && <p className="lanErr">{result.error}</p>}
             {result?.access && !rows.length ? <p>{needle ? '未找到匹配文件' : '目录为空'}</p> : null}
-            <div className="lanFiles">
+            <div className={'lanFiles ' + (tiles ? 'fileTiles' : '')}>
               {rows.map((row) => (
                 <div className="lanEntry" key={row.name}>
                   <button
@@ -182,10 +235,10 @@ export function SharedFiles({
                     disabled={busy}
                     onClick={() =>
                       local
-                        ? command('open', { folder: 'share' }).catch((e) => toast(String(e)))
+                        ? transfer(id, 'open_own', row)
                         : row.folder
                           ? browse({ id, path: [row.name] })
-                          : transfer(id, 'download', row)
+                          : transfer(id, 'preview', row)
                     }
                   >
                     {row.folder ? <Folder /> : <File />}

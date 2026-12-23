@@ -113,6 +113,11 @@ import type { Preview } from './interchange'
 import './style.css'
 import { StudioMenu, MyStatus } from './StudioMenu'
 import { loadDirectory, scoped } from './studios'
+import { version } from '../package.json'
+import { Chat } from './Chat'
+import { MessageCircle } from 'lucide-react'
+import { Directory, Nearby, MemberPicker, available as availableDevices } from './Members'
+import { DiscoverButton } from './Lan'
 import { command } from './lanApi'
 import { memberPages } from './workspaceAccess'
 import { useSharedWorkspace, RightsSummary, type Rights } from './ProjectRights'
@@ -121,8 +126,10 @@ import { LanPage, useLan, ProjectInvite, MemberPanel, PermissionPage } from './L
 const pages = {
   mine: '我的任务',
   invite: '通过邀请加入',
-  files: '共享文件',
-  lan: '局域网协作',
+  chat: '消息',
+  files: '共享目录',
+  lan: '共享目录',
+  directory: '成员列表',
   rights: '成员权限',
   home: '制作总览',
   pool: '剧本池',
@@ -142,8 +149,10 @@ type Page = keyof typeof pages
 const icons: Record<Page, LucideIcon> = {
   mine: UserRoundPlus,
   invite: UserRoundPlus,
+  chat: MessageCircle,
   files: FolderOpen,
   lan: Network,
+  directory: Users,
   rights: ShieldCheck,
   home: LayoutDashboard,
   pool: Files,
@@ -174,7 +183,17 @@ type Editor =
   | { type: 'add'; kind: GroupKind; name: string }
   | { type: 'remove'; id: string; target: string }
   | { type: 'rename'; id: string; name: string }
-  | { type: 'members'; group: string; id?: string; name: string; capacity?: number }
+  | { type: 'bind'; mid: string; device: string }
+  | {
+      type: 'members'
+      group: string
+      id?: string
+      device?: string
+      manual?: boolean
+      chooseGroup?: boolean
+      name: string
+      capacity?: number
+    }
   | { type: 'week'; group: string; day: string }
   | { type: 'preview'; changes: Change[]; alerts: string[]; act: () => void; previous: Editor | null }
   | { type: 'removeMember'; id: string; target: string }
@@ -264,6 +283,8 @@ function App({
   const memberMode = !!remote
   const [page, setPage] = useState<Page>(initial),
     [shareByMember, showShare] = useState(false),
+    [shareId, selectPerson] = useState(''),
+    [chatId, setChat] = useState(''),
     [localDb, setDb] = useState<DB>(empty),
     [example, setExample] = useState(false),
     [root, setRoot] = useState(''),
@@ -301,9 +322,14 @@ function App({
   const can = (pid: string, k: keyof Rights) => !remote || !!shared.data?.rights[pid]?.[k]
   const allowed = remote ? memberPages(db, shared.data?.rights ?? {}, shared.files) : undefined
   const visible = (key: Page) =>
-    allowed
-      ? allowed.has(key)
-      : !['mine', 'invite', 'files'].includes(key) && (key !== 'rights' || (native && !example))
+    key === 'chat' || (remote && key === 'directory')
+      ? native && !example
+      : allowed
+        ? allowed.has(key)
+        : !['mine', 'invite', 'files'].includes(key) && (key !== 'rights' || native)
+  const collaboration =
+    native && !example && ['chat', 'directory', 'lan', 'files', 'rights'].includes(page)
+  const onlineDevices = lan.status?.peers.filter((p) => p.ip) ?? []
   const personal = page === 'mine' || page === 'files' || page === 'invite'
   useEffect(() => {
     if (remote && (shared.data || shared.error) && !visible(page)) go('home')
@@ -350,7 +376,9 @@ function App({
       if (v.warning) toast(v.warning)
       const show =
         sample ??
-        (localStorage.getItem('mode') === 'demo' || (!v.db && localStorage.getItem('mode') !== 'real'))
+        (!native &&
+          (localStorage.getItem('mode') === 'demo' ||
+            (!v.db && localStorage.getItem('mode') !== 'real')))
       apply(v, show)
       if (sample !== undefined) localStorage.setItem('mode', show ? 'demo' : 'real')
       go('home')
@@ -387,6 +415,7 @@ function App({
     real = false,
     op = 'save',
     nextEditor: Editor | null = null,
+    afterSave?: () => Promise<void>,
   ) {
     return run(async () => {
       const b = structuredClone(
@@ -429,6 +458,13 @@ function App({
           else if (editor?.type === 'import') go('home')
         }
         edit(nextEditor)
+        if (afterSave && !example && !remote) {
+          try {
+            await afterSave()
+          } catch (err) {
+            warning = '成员已保存，设备未关联。请在成员列表重试。' + String(err)
+          }
+        }
         if (
           clip &&
           (b.projects.some((p) => p.id === clip.pid && p.deletedAt) ||
@@ -539,7 +575,7 @@ function App({
     })
   }
   const lanPage = useRef(false)
-  lanPage.current = page === 'lan' || memberMode
+  lanPage.current = collaboration || memberMode
   const synced = useRef(0)
   useEffect(() => {
     const changes = lan.status?.changes
@@ -586,7 +622,8 @@ function App({
         setSearch('')
       } else if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
-        input.current?.focus()
+        if (input.current) input.current.focus()
+        else scroll.current?.querySelector<HTMLInputElement>('input[type=search]')?.focus()
       }
     }
     document.addEventListener('keydown', key)
@@ -707,7 +744,10 @@ function App({
         className={'nav ' + (!query && page === key ? 'current' : '')}
         title={pages[key]}
         onClick={() => {
-          if (key === 'rights') showShare(false)
+          if (key === 'rights') {
+            showShare(false)
+            selectPerson('')
+          }
           go(key)
         }}
       >
@@ -715,8 +755,14 @@ function App({
         {!fold && (
           <>
             {pages[key]}
+            {key === 'chat' && !!lan.status?.unread && <small>{lan.status.unread}</small>}
             {key === 'lan' && lan.status?.online && (
-              <span className="lanDot on" title="在线" style={{ marginLeft: 'auto' }} />
+              <span
+                className="lanDot on"
+                aria-hidden="true"
+                title="在线"
+                style={{ marginLeft: 'auto' }}
+              />
             )}
             {key === 'pool' && pool.length > 0 ? <small>{pool.length}</small> : null}
           </>
@@ -1053,6 +1099,30 @@ function App({
         添加{groupLabels[k]}
       </button>
     )
+  }
+  async function startChat(id: string) {
+    try {
+      const room = await command<string>('chat_create', { ids: [id], title: '' })
+      setChat(room)
+      go('chat')
+    } catch (err) {
+      toast(String(err))
+    }
+  }
+  const realLan = native && !example && !remote
+  const candidates = availableDevices(db, realLan ? (lan.status?.peers ?? []) : [])
+  const teams = db.groups.filter((g) => /^[ae]/.test(g.id))
+  function addPerson(device = '') {
+    if (!teams.length) {
+      go('settings')
+      toast('请先添加资产组或剪辑组')
+      return
+    }
+    edit({ type: 'members', name: '', device, group: teams[0].id, chooseGroup: true })
+  }
+  async function linkDevice(id: string, member: string) {
+    await command('link_member', { id, member })
+    await lan.refresh()
   }
   function managePeople(id: string) {
     return (
@@ -1896,24 +1966,102 @@ function App({
         '',
         true,
       )
+    if (e.type === 'bind') {
+      const m = db.members.find((m) => m.id === e.mid)!
+      const device = candidates.find((o) => o.id === e.device)
+      return modal(
+        '关联设备 · ' + m.name,
+        <div className="memberChoose">
+          <MemberPicker
+            label="选择设备"
+            value={e.device}
+            options={candidates}
+            pick={(device) => edit({ ...e, device })}
+            empty="暂无未关联设备，请先刷新成员"
+          />
+          <p>{device?.detail} 请核对设备标识。关联后可访问该成员已获授权的项目与文件。</p>
+        </div>,
+        () =>
+          run(async () => {
+            if (!device) throw Error('请选择设备')
+            await linkDevice(device.id, m.id)
+            edit(null)
+            toast('已关联设备')
+          }),
+        '确认关联',
+      )
+    }
     if (e.type === 'members') {
       const list = roster(db, e.group)
       const clean: Editor = { type: 'members', group: e.group, name: '' }
       const member = list.find((m) => m.id === e.id)
+      const device = candidates.find((o) => o.id === e.device)
+      const manual = !!member || !!e.manual || !realLan
+      const name = manual ? e.name : (device?.name ?? '')
+      let created = ''
       return modal(
-        gn(e.group) + ' · 成员管理',
+        e.chooseGroup ? '添加成员' : gn(e.group) + ' · 成员管理',
         <>
-          <label>
-            {member ? '修改成员姓名' : '成员姓名'}
-            <input
-              autoFocus
-              maxLength={40}
-              required
-              placeholder="输入组内成员姓名"
-              value={e.name}
-              onChange={(ev) => edit({ ...e, name: ev.target.value })}
-            />
-          </label>
+          {e.chooseGroup && (
+            <label>
+              所属分组
+              <select value={e.group} onChange={(ev) => edit({ ...e, group: ev.target.value })}>
+                {teams.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {!manual ? (
+            <div className="memberChoose">
+              <b>从成员与设备中选择</b>
+              <MemberPicker
+                label="选择成员"
+                value={e.device || ''}
+                options={candidates}
+                pick={(device) => edit({ ...e, device })}
+                empty="暂无可添加的设备，请刷新或新建本地成员"
+              />
+              {device ? (
+                <p>{device.detail} · 按设备名称加入并关联，可在成员列表改名。</p>
+              ) : (
+                <p>支持在线和已保存的离线设备。已关联的设备不会重复显示。</p>
+              )}
+              <div className="lanLine">
+                <DiscoverButton lan={lan} toast={toast} disabled={busy} />
+                <button
+                  className="link"
+                  type="button"
+                  onClick={() => edit({ ...e, manual: true, device: '' })}
+                >
+                  新建本地成员
+                </button>
+              </div>
+            </div>
+          ) : (
+            <label>
+              {member ? '修改成员姓名' : '成员姓名'}
+              <input
+                autoFocus
+                maxLength={40}
+                required
+                placeholder="输入组内成员姓名"
+                value={e.name}
+                onChange={(ev) => edit({ ...e, name: ev.target.value })}
+              />
+            </label>
+          )}
+          {manual && !member && realLan && (
+            <button
+              className="link"
+              type="button"
+              onClick={() => edit({ ...e, manual: false, name: '' })}
+            >
+              从列表选择
+            </button>
+          )}
           <label>
             每周可用工时（小时）
             <input
@@ -1926,51 +2074,61 @@ function App({
               onChange={(v) => edit({ ...e, capacity: +v.target.value })}
             />
           </label>
-          <div className="people-list">
-            {list.length === 0 && <p>添加成员后，可以在项目详情和任务日历中指定负责人。</p>}
-            {list.map((m, i) => {
-              const w = workload(db, m, today())
-              return (
-                <div key={m.id} className="member-row">
-                  <Avatar name={m.name} i={i} />
-                  <div>
-                    <b>{m.name}</b>
-                    <small>
-                      本周 {w.used}/{w.cap} 小时 · 执行 {w.open} · 暂停 {w.paused} · 完成 {w.done}
-                    </small>
+          {!e.chooseGroup && (
+            <div className="people-list">
+              {list.length === 0 && <p>添加成员后，可以在项目详情和任务日历中指定负责人。</p>}
+              {list.map((m, i) => {
+                const w = workload(db, m, today())
+                return (
+                  <div key={m.id} className="member-row">
+                    <Avatar name={m.name} i={i} />
+                    <div>
+                      <b>{m.name}</b>
+                      <small>
+                        本周 {w.used}/{w.cap} 小时 · 执行 {w.open} · 暂停 {w.paused} · 完成 {w.done}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon"
+                      title={'修改成员 ' + m.name}
+                      onClick={() => edit({ ...e, id: m.id, name: m.name, capacity: m.capacity })}
+                    >
+                      <PenLine />
+                    </button>
+                    <button
+                      type="button"
+                      className="danger remove"
+                      title={'删除成员 ' + m.name}
+                      onClick={() => edit({ type: 'removeMember', id: m.id, target: '' })}
+                    >
+                      <Trash2 />
+                      删除
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="icon"
-                    title={'修改成员 ' + m.name}
-                    onClick={() => edit({ ...e, id: m.id, name: m.name, capacity: m.capacity })}
-                  >
-                    <PenLine />
-                  </button>
-                  <button
-                    type="button"
-                    className="danger remove"
-                    title={'删除成员 ' + m.name}
-                    onClick={() => edit({ type: 'removeMember', id: m.id, target: '' })}
-                  >
-                    <Trash2 />
-                    删除
-                  </button>
-                </div>
-              )
-            })}
-          </div>
+                )
+              })}
+            </div>
+          )}
         </>,
-        () =>
-          commit(
-            gn(e.group) + (member ? ' · 更新成员 ' : ' · 添加成员 ') + e.name.trim(),
+        () => {
+          if (!manual && !device) {
+            toast('请从下拉列表选择成员')
+            return
+          }
+          return commit(
+            gn(e.group) + (member ? ' · 更新成员 ' : ' · 添加成员 ') + name.trim(),
             (b) => {
-              saveMember(b, e.group, e.name, e.id).capacity = e.capacity ?? 40
+              const record = saveMember(b, e.group, name, e.id)
+              record.capacity = e.capacity ?? 40
+              created = record.id
             },
             false,
             'save',
-            clean,
-          ),
+            e.chooseGroup || page === 'directory' ? null : clean,
+            !manual && device ? () => linkDevice(device.id, created) : undefined,
+          )
+        },
         member ? '保存成员' : '添加成员',
         false,
         member ? (
@@ -2014,7 +2172,7 @@ function App({
             (b) => removeMember(b, e.id, e.target),
             false,
             'save',
-            { type: 'members', group: member.group, name: '' },
+            page === 'directory' ? null : { type: 'members', group: member.group, name: '' },
           ),
         '确认删除',
       )
@@ -2650,6 +2808,7 @@ function App({
       onFind={() => (remote ? go('mine') : join('', 'mine', page))}
       onShare={() => {
         showShare(true)
+        selectPerson('')
         go('rights')
       }}
       onJoin={(id) => {
@@ -2683,11 +2842,15 @@ function App({
       }}
     >
       <aside>
-        <div className="brand">
+        <div className="brand" title={'场记统筹 v' + version}>
           <div>
             <Clapperboard />
           </div>
-          {!fold && <>场记统筹</>}
+          {!fold && (
+            <>
+              场记统筹<small className="appVersion">v{version}</small>
+            </>
+          )}
         </div>
         {switcher}
         <nav>
@@ -2696,9 +2859,12 @@ function App({
           {nav('pool')}
           {nav('active')}
           {nav('plan')}
-          {(['a', 'e', 'files', 'lan', 'rights'] as Page[]).some(visible) && <label>协作分组</label>}
+
           {nav('a')}
           {nav('e')}
+          <label>团队协作</label>
+          {nav('chat')}
+          {nav('directory')}
           {nav('files')}
           {nav('lan')}
           {nav('rights')}
@@ -2728,91 +2894,118 @@ function App({
           </button>
           <span className="divider" />
           <span className="crumb">
-            工作台 <ChevronRight /> <b>{query ? '搜索' : pages[page]}</b>
+            {collaboration ? '团队协作' : '工作台'} <ChevronRight />{' '}
+            <b>{query ? '搜索' : pages[page]}</b>
           </span>
           <div className="spacer" />
-          <div className="search">
-            <Search />
-            <input
-              ref={input}
-              value={search}
-              onChange={(v) => setSearch(v.target.value)}
-              placeholder="搜索剧名、编号、负责人"
-            />
-            {search ? (
-              <button onClick={() => setSearch('')}>
-                <X />
-              </button>
-            ) : (
-              <kbd>⌘ K</kbd>
-            )}
-          </div>
-          {remote ? (
-            <>
-              <button
-                disabled={!remote.id || !remote.online}
-                className="icon"
-                title="刷新协作工作室"
-                onClick={() => shared.refresh(true)}
-              >
-                <RefreshCw />
-              </button>
-              {Object.values(shared.data?.rights ?? {}).some((r) => r.export) && (
-                <button className="btn" onClick={exportExcel}>
-                  <FileSpreadsheet />
-                  导出 Excel
+          {collaboration ? (
+            <div className="teamContext">
+              {onlineDevices.length > 0 && (
+                <div className="peerStack">
+                  {onlineDevices.slice(0, 4).map((p) => (
+                    <i key={p.id} title={p.grant?.alias || p.name}>
+                      {Array.from(p.grant?.alias || p.name || '设备')[0]}
+                    </i>
+                  ))}
+                </div>
+              )}
+              <span>
+                <i className={'lanDot ' + (lan.status?.online ? 'on' : '')} />
+                {lan.status?.online ? onlineDevices.length + ' 台设备在线' : '本机离线'}
+              </span>
+              {!!lan.status?.queued && (
+                <button className="link" onClick={() => go('chat')}>
+                  {lan.status.queued} 条待送达
                 </button>
               )}
-            </>
+              <b>{lan.status?.name}</b>
+            </div>
           ) : (
             <>
-              <button
-                className="icon"
-                title="刷新并扫描剧本池"
-                onClick={() => importBatch(undefined, true)}
-              >
-                <RefreshCw />
-              </button>
-              <button className="icon" title="导出 Excel" onClick={exportExcel}>
-                <FileSpreadsheet />
-              </button>
-              <div className="split">
-                <button onClick={() => importBatch()}>
-                  <Upload />
-                  导入剧本
-                </button>
-                <button
-                  title="更多操作"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setMenu(menu === 'add' ? '' : 'add')
-                  }}
-                >
-                  <MoreHorizontal />
-                </button>
-                {menu === 'add' && (
-                  <div className="popover">
-                    <button onClick={exportData}>
-                      <Download />
-                      导出 CSV
-                    </button>
-                    <button onClick={create}>
-                      <Plus />
-                      新建项目
-                    </button>
-                    <button onClick={() => go('data')}>
-                      <Database />
-                      备份与恢复
-                    </button>
-                  </div>
+              <div className="search">
+                <Search />
+                <input
+                  ref={input}
+                  value={search}
+                  onChange={(v) => setSearch(v.target.value)}
+                  placeholder="搜索剧名、编号、负责人"
+                />
+                {search ? (
+                  <button onClick={() => setSearch('')}>
+                    <X />
+                  </button>
+                ) : (
+                  <kbd>⌘ K</kbd>
                 )}
               </div>
+              {remote ? (
+                <>
+                  <button
+                    disabled={!remote.id || !remote.online}
+                    className="icon"
+                    title="刷新协作工作室"
+                    onClick={() => shared.refresh(true)}
+                  >
+                    <RefreshCw />
+                  </button>
+                  {Object.values(shared.data?.rights ?? {}).some((r) => r.export) && (
+                    <button className="btn" onClick={exportExcel}>
+                      <FileSpreadsheet />
+                      导出 Excel
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <button
+                    className="icon"
+                    title="刷新并扫描剧本池"
+                    onClick={() => importBatch(undefined, true)}
+                  >
+                    <RefreshCw />
+                  </button>
+                  <button className="icon" title="导出 Excel" onClick={exportExcel}>
+                    <FileSpreadsheet />
+                  </button>
+                  <div className="split">
+                    <button onClick={() => importBatch()}>
+                      <Upload />
+                      导入剧本
+                    </button>
+                    <button
+                      title="更多操作"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setMenu(menu === 'add' ? '' : 'add')
+                      }}
+                    >
+                      <MoreHorizontal />
+                    </button>
+                    {menu === 'add' && (
+                      <div className="popover">
+                        <button onClick={exportData}>
+                          <Download />
+                          导出 CSV
+                        </button>
+                        <button onClick={create}>
+                          <Plus />
+                          新建项目
+                        </button>
+                        <button onClick={() => go('data')}>
+                          <Database />
+                          备份与恢复
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
             </>
           )}
         </header>
         <div className="scroll" ref={scroll}>
-          <div className="content">
-            {remote && !personal && shared.data && (
+          <div className={collaboration ? 'content teamContent' : 'content'}>
+            {remote && !collaboration && !personal && shared.data && (
               <div className="scopeNote">
                 <ShieldCheck />
                 <b>{remote.name}</b>协作者 · 仅统计已授权的 {all.length} 个项目
@@ -2830,7 +3023,7 @@ function App({
                 <button
                   onClick={async () => {
                     await start(false)
-                    if (page === 'lan') go('lan')
+                    if (['lan', 'rights', 'directory'].includes(page)) go(page)
                   }}
                 >
                   进入我的工作室 <ArrowRight />
@@ -2842,7 +3035,23 @@ function App({
                 有 {missing.length} 份关联文件丢失，请检查管理目录后刷新。
               </div>
             )}
-            {remote && personal && !query && visible(page) ? (
+            {page === 'chat' && !query && visible(page) ? (
+              <Chat
+                db={remote ? empty() : db}
+                status={lan.status}
+                initial={chatId}
+                onRoom={setChat}
+                toast={toast}
+                refresh={lan.refresh}
+                discover={<DiscoverButton lan={lan} toast={toast} disabled={false} />}
+              />
+            ) : remote && page === 'directory' && !query && visible(page) ? (
+              <Nearby
+                status={lan.status}
+                actions={<DiscoverButton lan={lan} toast={toast} disabled={false} />}
+                message={startChat}
+              />
+            ) : remote && personal && !query && visible(page) ? (
               <div className="collabApp">
                 <MemberPanel
                   shared={shared}
@@ -2873,10 +3082,40 @@ function App({
               </section>
             ) : query ? (
               listPage()
-            ) : page === 'rights' && !remote && !example ? (
+            ) : page === 'directory' && !remote ? (
+              <Directory
+                db={db}
+                status={realLan ? lan.status : undefined}
+                actions={realLan && <DiscoverButton lan={lan} toast={toast} disabled={busy} />}
+                message={realLan ? startChat : undefined}
+                add={addPerson}
+                settings={() => go('settings')}
+                modify={(m) =>
+                  edit({ type: 'members', id: m.id, group: m.group, name: m.name, capacity: m.capacity })
+                }
+                remove={(id) => edit({ type: 'removeMember', id, target: '' })}
+                bind={(mid) => edit({ type: 'bind', mid, device: '' })}
+                rights={
+                  realLan
+                    ? (id) => {
+                        selectPerson(id)
+                        showShare(true)
+                        go('rights')
+                      }
+                    : undefined
+                }
+              />
+            ) : page === 'rights' && example ? (
+              <section className="card lanPad">
+                <h1>成员权限</h1>
+                <p>示例成员仅供演示，不能访问真实项目。点击上方「进入我的工作室」即可管理成员权限。</p>
+              </section>
+            ) : page === 'rights' && !remote ? (
               <PermissionPage
                 key={String(shareByMember)}
                 byMember={shareByMember}
+                person={shareId}
+                add={addPerson}
                 db={db}
                 lan={lan}
                 toast={toast}
@@ -2884,8 +3123,8 @@ function App({
             ) : page === 'lan' ? (
               example ? (
                 <section className="card lanPad">
-                  <h1>局域网协作</h1>
-                  <p>示例工作室不会对外共享。点击上方「进入我的工作室」，再打开局域网协作即可上线。</p>
+                  <h1>共享目录</h1>
+                  <p>示例工作室不会对外共享。点击上方「进入我的工作室」，再打开共享目录即可上线。</p>
                 </section>
               ) : (
                 <LanPage db={db} lan={lan} toast={toast} />
@@ -2912,7 +3151,11 @@ function App({
       {drag && (
         <div className="drag">
           <Upload />
-          {page === 'lan' ? '松开以上传至已打开的可写共享目录' : '松开以导入到我的工作室'}
+          {page === 'chat'
+            ? '请用输入框上方的文件或目录按钮分享'
+            : lanPage.current
+              ? '仅已打开的可写共享目录支持拖放'
+              : '松开以导入到我的工作室'}
         </div>
       )}
     </div>

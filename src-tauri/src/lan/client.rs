@@ -48,7 +48,7 @@ impl Lan {
         );
         Ok(ch)
     }
-    fn address(&self, id: &str) -> Result<Ipv4Addr> {
+    pub(super) fn address(&self, id: &str) -> Result<Ipv4Addr> {
         self.peers
             .lock()
             .unwrap()
@@ -57,7 +57,7 @@ impl Lan {
             .map(|s| s.ip)
             .context("对方已离线，请重新连接")
     }
-    fn remote(&self, id: &str, req: Value) -> Result<(Channel, Value)> {
+    pub(super) fn remote(&self, id: &str, req: Value) -> Result<(Channel, Value)> {
         let mut ch = self.connect(self.address(id)?, Some(id))?;
         ch.send(req)?;
         let result = ch.recv()?;
@@ -176,6 +176,13 @@ impl Lan {
         let id = v["id"].as_str().unwrap_or("");
         match op {
             "status" => return Ok(self.status()),
+            op if op.starts_with("chat_") => return self.chat_action(op, &v, &chosen),
+            "open_own" => self.open_own(
+                &path(&v)?,
+                files::name(text(&v, "name")?)?,
+                v["folder"] == true,
+            )?,
+
             "discover" => self.discover()?,
             "my_shares" | "share_rule" => return self.sharing_action(op, &v),
             "add_members" | "issue" | "invites" | "revoke" | "set_rights" | "member_rights"
@@ -219,6 +226,46 @@ impl Lan {
             "profile" => self.profile(text(&v, "name")?, v["online"] == true)?,
             "probe" => return self.hello(text(&v, "ip")?.trim().parse()?, None),
             "hello" => return self.hello(self.address(id)?, Some(id)),
+            "link_member" => {
+                let mid = text(&v, "member")?;
+                ensure!(
+                    id.len() == 64
+                        && id.bytes().all(|b| b.is_ascii_hexdigit())
+                        && !self.hub.local_id(id),
+                    "请选择其他设备"
+                );
+                // A previously verified contact can be selected while offline.
+                // New discoveries must prove device identity before association.
+                if !self.config.lock().unwrap().contacts.contains_key(id) {
+                    self.hello(self.address(id)?, Some(id))?;
+                }
+                let store = self.store.lock().unwrap();
+                let db = store.load()?.db;
+                let mut access = self.access.lock().unwrap();
+                let members = db["members"].as_array().context("成员列表不可用")?;
+                ensure!(
+                    members.iter().any(|m| m["id"] == mid),
+                    "成员已变化，请刷新后重试"
+                );
+                let mut cfg = self.config.lock().unwrap();
+                let mut row = cfg.contacts.get(id).cloned().unwrap_or_else(|| Contact {
+                    id: id.into(),
+                    alias: String::new(),
+                    member: String::new(),
+                    inbox: false,
+                    access: 0,
+                });
+                ensure!(
+                    row.member.is_empty()
+                        || row.member == mid
+                        || !members.iter().any(|m| m["id"] == row.member),
+                    "该设备已关联其他成员，请刷新后重试"
+                );
+                access.reconcile_invites(id, mid)?;
+                row.member = mid.into();
+                cfg.save(row)?;
+                access.prune_rules(&cfg)?;
+            }
             "grant" => {
                 let mut row: Contact = serde_json::from_value(v.clone())?;
                 ensure!(
@@ -273,7 +320,7 @@ impl Lan {
                 req["op"] = json!(op);
                 return Ok(self.remote(id, req)?.1);
             }
-            "send" | "put" | "paste" | "drop" | "download" | "copy" => {
+            "send" | "put" | "paste" | "drop" | "download" | "copy" | "preview" => {
                 let epoch = self.epoch.load(SeqCst);
                 let folder = path(&v)?;
                 let _transfer = self
@@ -281,11 +328,19 @@ impl Lan {
                     .try_lock()
                     .map_err(|_| anyhow!("已有文件操作，稍后再试"))?;
                 let result = (|| -> Result<Value> {
-                    if op == "download" || op == "copy" {
-                        let root = if op == "copy" {
+                    if matches!(op, "download" | "copy" | "preview") {
+                        if op == "preview" {
+                            ensure!(v["folder"] != true, "请选择普通文件");
+                            chat::previewable(text(&v, "name")?)?;
+                        }
+                        let root = if op != "download" {
                             let root = self
                                 .home
-                                .join("局域网复制")
+                                .join(if op == "preview" {
+                                    "打开缓存"
+                                } else {
+                                    "局域网复制"
+                                })
                                 .join(Uuid::new_v4().to_string());
                             fs::create_dir_all(&root)?;
                             root
@@ -295,6 +350,9 @@ impl Lan {
                         let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
                         let n = files::name(text(&v, "name")?)?;
                         self.download(id, &folder, &dir, n, v["folder"] == true, epoch)?;
+                        if op == "preview" {
+                            open::that(root.join(n))?;
+                        }
                         if op == "copy" {
                             ClipboardContext::new()
                                 .and_then(|ctx| {
@@ -353,6 +411,16 @@ pub async fn network(
                 .pick_files()
                 .await
         }
+        "chat_file" => rfd::AsyncFileDialog::new()
+            .set_title("分享文件到当前会话")
+            .pick_file()
+            .await
+            .map(|v| vec![v]),
+        "chat_folder" => rfd::AsyncFileDialog::new()
+            .set_title("分享整个目录到当前会话")
+            .pick_folder()
+            .await
+            .map(|v| vec![v]),
         "download" => rfd::AsyncFileDialog::new()
             .set_title("选择保存目录")
             .pick_folder()

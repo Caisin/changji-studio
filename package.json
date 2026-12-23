@@ -1,14 +1,14 @@
 {
   "name": "changji-studio",
-  "version": "1.4.0",
+  "version": "1.4.3",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "tauri": "tauri",
+    "tauri": "node scripts/desktop.mjs",
     "test": "tsx --test tests/*.test.ts",
-    "package": "tauri build --target aarch64-apple-darwin --bundles app",
+    "package": "node scripts/desktop.mjs build --target aarch64-apple-darwin --bundles app",
     "test:ui": "npm run build && node tests/workflow.mjs && node tests/members.mjs && node tests/operations.mjs && node tests/lan.mjs"
   },
   "dependencies": {

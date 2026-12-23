@@ -207,7 +207,7 @@ export function StudioMenu({
               {!joined && !example && row.id === local.id && <Check />}
             </button>
           ))}
-          {native && !joined && !example && (
+          {native && !joined && (
             <button className="addStudio" onClick={onShare}>
               <Users />
               分享工作室

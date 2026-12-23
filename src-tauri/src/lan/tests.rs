@@ -997,3 +997,201 @@ fn studio_defaults_follow_new_projects_and_preserve_exceptions() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn offline_directory_links_only_known_devices_and_preserves_access() -> Result<()> {
+    let (home, mut store, mut db, _) = crate::tests::fixture()?;
+    db["members"] =
+        json!([{"id":"m1","group":"a0","name":"夏雨"},{"id":"m2","group":"a0","name":"林清"}]);
+    store.commit(db, None, None)?;
+    let host = node(home.path())?;
+    let id = "a".repeat(64);
+    let bind = |member: &str| host.action("link_member", json!({"id":id,"member":member}), vec![]);
+    assert!(bind("m1").is_err());
+    host.config.lock().unwrap().save(Contact {
+        id: id.clone(),
+        alias: "旧设备".into(),
+        member: String::new(),
+        inbox: false,
+        access: 1,
+    })?;
+    assert!(bind("missing").is_err());
+    bind("m1")?;
+    assert!(bind("m2").is_err());
+    drop(host);
+    let host = node(home.path())?;
+    let status = host.status();
+    let grant = &status["peers"][0]["grant"];
+    assert_eq!(grant["member"], "m1");
+    assert_eq!(grant["alias"], "旧设备");
+    assert_eq!(grant["access"], 1);
+    assert_eq!(grant["inbox"], false);
+    assert!(host.action(
+        "member_rights",
+        json!({"member":"m1","withDefault":true}),
+        vec![]
+    )?["projects"]
+        .as_object()
+        .is_some_and(|p| p.is_empty()));
+    Ok(())
+}
+
+#[test]
+fn chat_direct_group_queue_and_scoped_files() -> Result<()> {
+    // Each client has its own SQLite database and a unique device identity.
+    fn route(client: &Arc<Lan>, server: &Arc<Lan>) -> Result<()> {
+        client.remember(Ipv4Addr::LOCALHOST, &server.key.id, "同事")?;
+        server.remember(Ipv4Addr::LOCALHOST, &client.key.id, "同事")?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        client
+            .test_port
+            .store(listener.local_addr()?.port() as usize, SeqCst);
+        listener.set_nonblocking(true)?;
+        let host = Arc::downgrade(server);
+        thread::spawn(move || {
+            while let Some(server) = host.upgrade() {
+                if let Ok((stream, _)) = listener.accept() {
+                    if let Ok(mut ch) = Channel::start(stream, &server.key, false) {
+                        if let Err(e) = server.serve(&mut ch, Ipv4Addr::LOCALHOST, 0) {
+                            let _ = ch.send(json!({"error":e.to_string()}));
+                        }
+                    }
+                } else {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        });
+        Ok(())
+    }
+    let dirs = [
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    ];
+    let a = node(dirs[0].path())?;
+    let b = node(dirs[1].path())?;
+    let c = node(dirs[2].path())?;
+    route(&a, &b)?;
+    route(&b, &a)?;
+    route(&c, &a)?;
+    let dm = a.action("chat_create", json!({"ids":[b.key.id],"title":""}), vec![])?;
+    let send = |net: &Arc<Lan>, rid: &Value, body: &str| {
+        net.action("chat_send", json!({"room":rid,"text":body}), vec![])
+    };
+    let flush = |net: &Arc<Lan>| net.action("chat_flush", json!({}), vec![]);
+    let history =
+        |net: &Arc<Lan>, rid: &Value| net.action("chat_history", json!({"room":rid}), vec![]);
+    send(&a, &dm, "离线存稿")?;
+    flush(&a)?;
+    assert_eq!(a.chat_counts(), (0, 1));
+    for n in [&a, &b, &c] {
+        n.config.lock().unwrap().online = true;
+    }
+    flush(&a)?;
+    assert_eq!(a.chat_counts(), (0, 0));
+    assert_eq!(b.chat_counts(), (1, 0));
+    assert_eq!(history(&b, &dm)?[0]["text"], "离线存稿");
+    assert_eq!(b.chat_counts(), (0, 0));
+    send(&b, &dm, "收到")?;
+    flush(&b)?;
+    assert_eq!(history(&a, &dm)?[1]["text"], "收到");
+    let source = tempfile::tempdir()?;
+    let folder = source.path().join("样片");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("分镜.txt"), "第一版")?;
+    let card = a.action("chat_folder", json!({"room":dm}), vec![folder.clone()])?;
+    fs::write(folder.join("分镜.txt"), "第二版")?;
+    flush(&a)?;
+    assert_eq!(history(&b, &dm)?[2]["file"]["folder"], true);
+    let files = b.action(
+        "chat_history",
+        json!({"room":dm,"files":true,"query":"样片","hidden":true}),
+        vec![],
+    )?;
+    assert_eq!(files.as_array().unwrap().len(), 1);
+    let matched = b.action(
+        "chat_history",
+        json!({"room":dm,"query":"存稿","hidden":true}),
+        vec![],
+    )?;
+    assert_eq!(matched[0]["text"], "离线存稿");
+    assert_eq!(
+        b.action("chat_files", json!({}), vec![])?[0]["file"]["name"],
+        "样片"
+    );
+    assert_eq!(c.action("chat_files", json!({}), vec![])?, json!([]));
+    let out = tempfile::tempdir()?;
+    let payload = json!({"id":a.key.id,"path":[".chat",card],"name":"样片","folder":true});
+    assert!(c
+        .action("download", payload.clone(), vec![out.path().into()])
+        .is_err());
+    b.action("download", payload, vec![out.path().into()])?;
+    assert_eq!(
+        fs::read_to_string(out.path().join("样片/分镜.txt"))?,
+        "第一版"
+    );
+    assert!(b
+        .action(
+            "list",
+            json!({"id":a.key.id,"path":[".chat",card,".."]}),
+            vec![]
+        )
+        .is_err());
+    assert!(chat::previewable("程序.exe").is_err());
+    assert!(chat::previewable("分镜.txt").is_ok());
+    let group = a.action(
+        "chat_create",
+        json!({"ids":[b.key.id,c.key.id],"title":"制作组"}),
+        vec![],
+    )?;
+    // Direct each delivery to a separate loopback listener.
+    a.peers.lock().unwrap().remove(&c.key.id);
+    flush(&a)?;
+    assert_eq!(a.chat_counts().1, 1);
+    // C missed the invitation. B and C can still bootstrap the group while A is offline.
+    a.config.lock().unwrap().online = false;
+    b.peers.lock().unwrap().remove(&a.key.id);
+    c.peers.lock().unwrap().remove(&a.key.id);
+    route(&b, &c)?;
+    route(&c, &b)?;
+    let mut forged = b.action("chat_rooms", json!({}), vec![])?[0].clone();
+    forged["title"] = json!("修改过的群名");
+    assert!(c
+        .receive_chat(
+            &b.key.id,
+            &json!({"message":{"id":Uuid::new_v4().to_string(),"room":forged,"body":"伪造群聊"}})
+        )
+        .is_err());
+    send(&b, &group, "群内回复")?;
+    flush(&b)?;
+    assert_eq!(history(&c, &group)?[0]["text"], "群内回复");
+    send(&c, &group, "群主离线仍可互聊")?;
+    flush(&c)?;
+    assert_eq!(history(&b, &group)?[2]["text"], "群主离线仍可互聊");
+    assert_eq!((b.chat_counts().1, c.chat_counts().1), (1, 1));
+    assert_eq!(history(&a, &group)?.as_array().unwrap().len(), 1);
+    a.config.lock().unwrap().online = true;
+    a.peers.lock().unwrap().remove(&b.key.id);
+    route(&a, &c)?;
+    flush(&a)?;
+    assert_eq!(a.chat_counts().1, 0);
+    assert_eq!(history(&c, &group)?[2]["text"], "创建了群聊");
+    route(&b, &a)?;
+    route(&c, &a)?;
+    flush(&b)?;
+    flush(&c)?;
+    flush(&b)?;
+    assert_eq!((b.chat_counts().1, c.chat_counts().1), (0, 0));
+    assert_eq!(history(&a, &group)?[1]["text"], "群内回复");
+    assert_eq!(history(&a, &group)?[2]["text"], "群主离线仍可互聊");
+    assert_eq!(history(&a, &group)?.as_array().unwrap().len(), 3);
+    assert_eq!(history(&c, &dm)?, json!([]));
+    assert!(send(&c, &dm, "无权限").is_err());
+    assert!(a
+        .action("chat_rooms", json!({}), vec![])?
+        .as_array()
+        .is_some_and(|rows| rows.len() == 2));
+    let reopened = node(dirs[0].path())?;
+    assert_eq!(history(&reopened, &dm)?[0]["text"], "离线存稿");
+    Ok(())
+}

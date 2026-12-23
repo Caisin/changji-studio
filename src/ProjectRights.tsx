@@ -241,14 +241,23 @@ export function useSharedWorkspace(id: string, editing: boolean) {
 
 type MemberScope = Record<string, Rights>
 type BatchProps = { db: DB; projects: Project[]; status?: Status; toast: (message: string) => void }
-export function BatchPermissions({ db, projects, status, toast }: BatchProps) {
-  const [person, choose] = useState('')
+export function BatchPermissions({
+  db,
+  projects,
+  status,
+  toast,
+  initial,
+}: BatchProps & { initial: string }) {
+  const [person, choose] = useState(initial)
   const [query, search] = useState('')
   const member = db.members.find((m) => m.id === person) ?? db.members[0]
   const visible = db.members.filter((m) =>
     (groupName(db, m.group) + m.name).toLowerCase().includes(query.trim().toLowerCase()),
   )
-  if (!member) return <div className="card empty">请先在工作室设置中添加资产组或剪辑组成员。</div>
+  if (!member)
+    return (
+      <div className="card empty">点击上方「添加成员」，可搜索在线或离线设备，也可新建本地成员。</div>
+    )
 
   return (
     <>

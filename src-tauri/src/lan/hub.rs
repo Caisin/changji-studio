@@ -143,6 +143,13 @@ impl Lan {
                 #[cfg(test)]
                 let ips = HashSet::<Ipv4Addr>::new();
                 for net in self.hub.snapshot() {
+                    // Keep delivery active for every hosted studio when its window is hidden.
+                    if net.chat_counts().1 > 0 {
+                        let host = net.clone();
+                        thread::spawn(move || {
+                            let _ = host.flush_chat();
+                        });
+                    }
                     if let Ok(data) = net.announcement(false) {
                         for ip in &ips {
                             let _ = udp.send_to(data.as_bytes(), (*ip, PORT));

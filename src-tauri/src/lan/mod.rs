@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use wire::{Channel, Identity};
+mod chat;
 pub mod client;
 mod config;
 mod files;
@@ -36,6 +37,8 @@ pub struct Lan {
     key: Identity,
     config: Mutex<Settings>,
     access: Mutex<invite::Access>,
+    chat: Mutex<rusqlite::Connection>,
+    sending: Mutex<HashSet<String>>,
     sharing: Mutex<sharing::Sharing>,
     store: Arc<Mutex<Store>>,
     peers: Mutex<HashMap<String, Seen>>,
@@ -107,6 +110,8 @@ impl Lan {
             test_port: AtomicUsize::new(PORT as usize),
             key: Identity::load(&home)?,
             access: Mutex::new(invite::Access::open(&home)?),
+            chat: Mutex::new(chat::open(&home)?),
+            sending: Mutex::new(HashSet::new()),
             sharing: Mutex::new(sharing::Sharing::open(&home)?),
             home,
             studio,
@@ -183,7 +188,8 @@ impl Lan {
             }
             peers.push(json!({"id":id,"name":found.map(|v|v.name.as_str()),"ip":found.map(|v|v.ip),"grant":row}));
         }
-        json!({"pending":access.pending,"hosts":access.hosts.values().collect::<Vec<_>>(),"id":self.key.id,"name":config.name,"online":config.online,"ips":interfaces().into_iter().map(|v|v.0).collect::<Vec<_>>(),
+        let (unread, queued) = self.chat_counts();
+        json!({"unread":unread,"queued":queued,"pending":access.pending,"hosts":access.hosts.values().collect::<Vec<_>>(),"id":self.key.id,"name":config.name,"online":config.online,"ips":interfaces().into_iter().map(|v|v.0).collect::<Vec<_>>(),
         "peers":peers,"events":*self.events.lock().unwrap(),"progress":*self.progress.lock().unwrap(),"changes":self.changes.load(SeqCst)})
     }
     fn announcement(&self, discover: bool) -> Result<String> {
@@ -246,6 +252,9 @@ impl Lan {
             };
             return ch.send(json!({"studio":self.studio_label(&name),"name":name,"access":level,"inbox":inbox,"tasks":has}));
         }
+        if op == "chat" {
+            return ch.send(self.receive_chat(&peer, &req)?);
+        }
         if op == "join" {
             return ch.send(self.redeem(&peer, ip, &req)?);
         }
@@ -268,6 +277,9 @@ impl Lan {
         } else {
             serde_json::from_value(req["path"].clone())?
         };
+        if path.first().is_some_and(|s| s == chat::MARKER) {
+            return self.serve_chat_file(ch, op, &path, &req, epoch);
+        }
         let guard = self.file_lock.lock().unwrap();
         let view = self.authorize(&peer, epoch, op, &path, &req)?;
         let grant = &view.contact;

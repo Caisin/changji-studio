@@ -16,7 +16,7 @@ try {
   await p.addInitScript(() => {
     window.isTauri = true
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} }
-    localStorage.setItem('mode', 'real')
+    localStorage.setItem('mode', 'demo')
     const peer = { id: '451509ca1210ad8b'.repeat(4), name: '夏雨的 Mac', ip: '192.168.1.55' }
     const status = (window.deviceStatus = {
       name: '制作工作室',
@@ -28,6 +28,9 @@ try {
       changes: 0,
     })
     const calls = (window.calls = [])
+    const rooms = [],
+      messages = {}
+
     const localShares = {
       rows: [
         { name: '海报素材', folder: true },
@@ -150,10 +153,72 @@ try {
           window.sharedWorkbook = payload
           return true
         }
+        if (cmd === 'workspace' && op === 'save') Object.assign(db, payload)
         if (cmd === 'workspace') return { db, root: '临时工作室', missing: [] }
         if (cmd !== 'network') return 1
         calls.push({ op, payload })
         switch (op) {
+          case 'link_member': {
+            const peer = status.peers.find((x) => x.id === payload.id)
+            peer.grant = { ...peer.grant, member: payload.member }
+            return null
+          }
+          case 'chat_create': {
+            const id = String(rooms.length + 1)
+            const people = { [status.id]: status.name }
+            for (const pid of payload.ids)
+              people[pid] = status.peers.find((x) => x.id === pid)?.name || '周可'
+            rooms.unshift({ id, title: payload.title, people, unread: 0 })
+            messages[id] = []
+            return id
+          }
+          case 'chat_files':
+            return Object.entries(messages).flatMap(([id, rows]) =>
+              rows
+                .filter((m) => m.file)
+                .map((m) => ({ ...m, title: rooms.find((r) => r.id === id).title })),
+            )
+          case 'chat_rooms':
+            return structuredClone(rooms)
+          case 'chat_history':
+            return structuredClone(
+              messages[payload.room].filter(
+                (m) =>
+                  (!payload.files || m.file) &&
+                  (!payload.query || (m.text + (m.file?.name || '')).includes(payload.query)),
+              ),
+            )
+          case 'chat_send':
+          case 'chat_file':
+          case 'chat_folder': {
+            const rows = messages[payload.room]
+            rows.push({
+              seq: rows.length + 1,
+              id: crypto.randomUUID(),
+              text: payload.text,
+              from: status.id,
+              time: Date.now(),
+              pending: 0,
+              file:
+                op === 'chat_send'
+                  ? null
+                  : {
+                      name: op === 'chat_file' ? '第一集.pdf' : '分镜参考',
+                      folder: op === 'chat_folder',
+                      size: 37521,
+                    },
+            })
+            if (op === 'chat_send')
+              rows.push({
+                seq: rows.length + 1,
+                id: crypto.randomUUID(),
+                text: '',
+                from: Object.keys(rooms[0].people)[1],
+                time: Date.now(),
+                file: { name: '场景预览.png', folder: false, size: 16832 },
+              })
+            return true
+          }
           case 'status':
             return structuredClone(status)
           case 'profile':
@@ -204,6 +269,7 @@ try {
             roster.find((r) => r.key === payload.key).rights = payload.rights
             return null
           case 'shared_view':
+            if (window.hostOffline) throw Error('模拟工作室主机离线')
             return structuredClone(shared)
           case 'shared_export':
             return { ...shared, db: { ...shared.db, projects: [shared.db.projects[0]] } }
@@ -262,11 +328,41 @@ try {
     }
   })
   await p.goto(server.resolvedUrls.local[0])
-  await p.locator('.nav').filter({ hasText: '局域网协作' }).click()
+  await p.getByRole('button', { name: '切换工作室 · 我的工作室 · 管理员' }).waitFor()
+  assert.equal(
+    await p.locator('.appVersion').textContent(),
+    'v' + JSON.parse(fs.readFileSync('package.json')).version,
+  )
+  await click('成员列表')
+  await p.getByLabel('搜索工作室成员').fill('夏')
+  assert.equal(await p.locator('.directoryRow:not(.directoryTitle)').count(), 1)
+  await p.getByLabel('搜索工作室成员').fill('')
+  await p.locator('.directoryRow').filter({ hasText: '林清' }).getByText('设置权限').click()
+  await p.locator('.batchPeople [aria-pressed=true]').filter({ hasText: '林清' }).waitFor()
+  await click('成员列表')
+  await p.evaluate(() =>
+    window.deviceStatus.peers.push({
+      id: '6'.repeat(64),
+      grant: { id: '6'.repeat(64), alias: '周可', access: 0, member: '', inbox: false },
+    }),
+  )
+  await p.getByText('添加为成员').waitFor()
+  await p.screenshot({ path: '.evidence/directory.png' })
+  await click('添加成员')
+  await p.getByRole('combobox', { name: '选择成员' }).click()
+  await p.getByRole('searchbox', { name: '搜索选择成员' }).fill('周')
+  await p.getByRole('option', { name: /周可.*离线/ }).waitFor()
+  await p.screenshot({ path: '.evidence/directory-pick.png' })
+  await p.getByRole('option', { name: /周可/ }).click()
+  await click('关闭')
+  await p.evaluate(() => (window.deviceStatus.peers = []))
+  console.log('正式工作室启动、版本、成员列表、精确跳转权限及离线下拉搜索通过')
+  await p.locator('.nav').filter({ hasText: '共享目录' }).click()
+  await click('成员与设备')
   const people = p.locator('.lanRoster[aria-label="工作室成员"] button')
   const states = p.locator('.lanPresence')
   const search = p.getByLabel('搜索成员、分组或设备')
-  await p.getByText('成员列表', { exact: true }).waitFor()
+  await p.getByRole('heading', { name: '成员列表' }).waitFor()
   assert.deepEqual(await states.allTextContents(), ['离线', '离线'])
   await search.fill('林清')
   assert.equal(await people.count(), 1)
@@ -276,10 +372,12 @@ try {
   await people.filter({ hasText: '夏雨' }).click()
   await click('上线并刷新')
   await p.locator('.lanEmpty button').filter({ hasText: '夏雨的 Mac' }).click()
-  assert.equal(await p.locator('.lanGrant select').first().inputValue(), 'm1')
+  assert.equal(await p.getByRole('combobox', { name: '关联成员' }).textContent(), '夏雨')
   assert.equal(await p.evaluate(() => window.calls.some((c) => c.op === 'grant')), false)
   await p.getByPlaceholder(/如 张宁/).fill('夏雨 · 资产')
-  await p.locator('.lanGrant select').first().selectOption('m1')
+  await p.getByRole('combobox', { name: '关联成员' }).click()
+  await p.getByRole('searchbox', { name: '搜索关联成员' }).fill('夏')
+  await p.getByRole('option', { name: /夏雨/ }).click()
   await p.locator('.lanGrant select').last().selectOption('2')
   await p.locator('.lanGrant input[type=checkbox]').check()
   await click('保存设置')
@@ -321,6 +419,10 @@ try {
     peers.push({ id: 'f'.repeat(64), ip: '192.168.1.83', name: '未开放工作站' })
   })
   await click('共享文件')
+  await click('平铺')
+  await p.locator('.fileTiles').first().waitFor()
+  await p.screenshot({ path: '.evidence/shared-tiles.png' })
+  await click('列表')
   await p.getByText('配音.wav', { exact: true }).waitFor()
   await p.getByText('分镜表.xlsx', { exact: true }).waitFor()
   await p.getByText('未向本机开放', { exact: true }).waitFor()
@@ -654,13 +756,13 @@ try {
   await p.getByRole('button', { name: '回报进度', exact: true }).waitFor()
   assert.equal(await p.evaluate(() => window.testShared.db.tasks[0].done), false)
   assert.match(await p.locator('.sharedProject').first().innerText(), /AIGC321/)
-  await click('共享文件')
+  await click('共享目录')
   await p.getByText('分镜表.xlsx', { exact: true }).waitFor()
   assert.equal(await p.getByText('我的共享', { exact: true }).count(), 0)
   await p.locator('.studioSwitch .space').click()
   await p.locator('.studioPopover button').filter({ hasText: '通过邀请加入' }).click()
   await p.getByLabel('邀请链接', { exact: true }).waitFor()
-  await click('共享文件')
+  await click('共享目录')
   await p.locator('.studioSwitch .space').click()
   await p.locator('.studioPopover button').filter({ hasText: '海岸制作工作室' }).click()
   await p.locator('.remoteApp .kpis').waitFor()
@@ -787,9 +889,93 @@ try {
   if (await p.locator('.toast').isVisible()) await p.locator('.toast').click()
   await p.screenshot({ path: '.evidence/member-readonly.png' })
   console.log('权限变更后页面回退与菜单收缩通过')
+  await p.evaluate(() => {
+    window.hostOffline = true
+    window.deviceStatus.peers.push({ id: 'f'.repeat(64), name: '直连测试同事', ip: '192.168.1.54' })
+  })
+  await p.getByTitle('刷新协作工作室').click()
+  await p
+    .getByText(/模拟工作室主机离线/)
+    .first()
+    .waitFor()
+  await click('成员列表')
+  await p.getByLabel('搜索局域网成员').waitFor()
+  assert.equal(await p.locator('.directoryPage').getByText('添加成员').count(), 0)
+  await p.getByLabel('搜索局域网成员').fill('直连测试')
+  await p.locator('.directoryRow').filter({ hasText: '直连测试同事' }).getByText('发消息').click()
+  await p.getByText('局域网直连 · 无需群主在线').waitFor()
+  await p.getByLabel('输入消息').waitFor()
+  console.log('协作主机断连时仍可搜索局域网成员并进入直连会话')
   await click('返回本机工作室')
   await p.getByText('我的本机项目', { exact: true }).first().waitFor()
   console.log('成员权限保存、授权总览、只读详情、编辑派单、日历、搜索、撤权后刷新和返回本机通过')
+  await p.evaluate(() => {
+    window.deviceStatus.online = true
+    window.deviceStatus.peers = [
+      { id: 'a'.repeat(64), name: '夏雨', ip: '192.168.1.55', grant: { member: 'm1' } },
+      { id: 'b'.repeat(64), name: '林清', ip: '192.168.1.56', grant: { member: 'm2' } },
+      {
+        id: 'c'.repeat(64),
+        grant: { id: 'c'.repeat(64), alias: '周可', member: '', access: 0, inbox: false },
+      },
+    ]
+  })
+  await click('成员权限')
+  await p.getByRole('button', { name: '刷新成员' }).waitFor()
+  await p.locator('.nearbyMembers button').filter({ hasText: '周可' }).click()
+  await p.getByRole('dialog').getByRole('button', { name: '添加成员', exact: true }).click()
+  await click('成员列表')
+  await p.locator('.directoryRow').filter({ hasText: '周可' }).getByText('发消息').waitFor()
+  await p.locator('.directoryRow').filter({ hasText: '夏雨' }).getByText('发消息').click()
+  await p.getByLabel('输入消息').fill('已整理好第一集的分镜，请确认。')
+  await click('发送')
+  await p.getByTitle('打开 场景预览.png').click()
+  await p.getByTitle('下载到本地 场景预览.png').click()
+  await p.waitForFunction(() =>
+    ['download', 'preview'].every((op) =>
+      window.calls.some((c) => c.op === op && c.payload.path?.[0] === '.chat'),
+    ),
+  )
+  await click('发起群聊')
+  await p.getByLabel('群聊名称').fill('分镜制作组')
+  await p.locator('.chatChoices button').nth(0).click()
+  await p.locator('.chatChoices button').nth(1).click()
+  await click('创建群聊（2）')
+  await p.locator('.threadTop').filter({ hasText: '分镜制作组' }).waitFor()
+  await p.getByLabel('输入消息').fill('下午一起确认这组场景。')
+  await click('发送')
+  await p.getByTitle('分享文件').click()
+  await p.getByTitle('分享目录').click()
+  await p.getByTitle('打开 分镜参考').waitFor()
+  await p.setViewportSize({ width: 1000, height: 680 })
+  assert.ok(await p.locator('.chatGrid').evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  await p.getByTitle('置顶会话').click()
+  await click('置顶')
+  assert.equal(await p.locator('.rooms>button').count(), 1)
+  await p.getByTitle('搜索聊天记录').click()
+  await p.getByLabel('查找聊天记录').fill('下午')
+  await p.locator('.chatMatches').getByText('下午一起确认这组场景。').waitFor()
+  await p.getByTitle('关闭记录').click()
+  await p.getByTitle('查看会话文件').click()
+  await p.locator('.chatMatches').getByTitle('打开 第一集.pdf').waitFor()
+  await p.getByTitle('关闭记录').click()
+  await p.getByLabel('输入消息').fill('下次继续')
+  await p.locator('.messages').evaluate((el) => (el.scrollTop = el.scrollHeight))
+  await p.screenshot({ path: '.evidence/chat-group.png' })
+  await click('共享目录')
+  await click('会话文件')
+  await p.getByLabel('搜索会话文件').fill('第一集')
+  await p.getByTitle('打开 第一集.pdf').waitFor()
+  assert.equal(await p.locator('.conversationFiles .attachment').count(), 1)
+  await click('平铺')
+  await p.locator('.conversationFiles.tiles').waitFor()
+  await p.getByLabel('搜索会话文件').fill('')
+  assert.ok(await p.locator('.scroll').evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  await p.screenshot({ path: '.evidence/chat-files.png' })
+  await p.locator('.nav').filter({ hasText: '消息' }).click()
+  await p.getByLabel('输入消息').waitFor()
+  assert.equal(await p.getByLabel('输入消息').inputValue(), '下次继续')
+  console.log('权限页发现并添加离线设备、名单私聊、群聊、文件和目录分享、直接打开与下载通过')
   assert.deepEqual(errors, [])
   console.log(
     '局域网界面通过：多人文件汇总、只读与指定读写、目录权限、在线离线名单、手动发现、搜索、设备切换、多人邀请、批量直接添加、个人统计、上线、备注授权与撤销、关联、互传、目录、复制粘贴、拖放、回报及窄屏',

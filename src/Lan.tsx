@@ -10,7 +10,7 @@ import {
   size,
   peerLabel,
 } from './lanApi'
-import { SharedFiles, SharingSettings } from './Shares'
+import { SharedFiles, SharingSettings, LayoutButtons, useTiles } from './Shares'
 import {
   Plus,
   Network,
@@ -36,6 +36,8 @@ import {
   ArrowUp,
 } from 'lucide-react'
 import { type DB, projectCode, groupName, stages, type Stage, empty } from './model'
+import { ChatFiles } from './Chat'
+import { MemberPicker, available } from './Members'
 import { native } from './io'
 import './lan.css'
 import {
@@ -54,7 +56,9 @@ export function useLan(enabled = true) {
   async function refresh() {
     if (!native) return
     try {
-      set(await command<Status>('status'))
+      const current = await command<Status>('status')
+      set(current)
+
       fail('')
     } catch (e) {
       fail(String(e))
@@ -69,7 +73,7 @@ export function useLan(enabled = true) {
   return { status, refresh, error }
 }
 type PageProps = { db: DB; lan: ReturnType<typeof useLan>; toast: (s: string) => void }
-function DiscoverButton({
+export function DiscoverButton({
   lan,
   toast,
   disabled,
@@ -79,7 +83,11 @@ function DiscoverButton({
   async function discover() {
     setSearching(true)
     try {
-      if (!lan.status?.online && goOnline) await goOnline()
+      if (!lan.status?.online) {
+        if (goOnline) await goOnline()
+        else if (lan.status) await command('profile', { name: lan.status.name, online: true })
+        else throw Error('请稍候，正在读取设备状态')
+      }
       await command('discover')
       await new Promise((resolve) => setTimeout(resolve, 950))
       toast('已发送发现请求，成员列表会自动更新')
@@ -92,6 +100,7 @@ function DiscoverButton({
   }
   return (
     <button
+      type="button"
       className="lite lanDiscover"
       disabled={disabled || searching}
       aria-busy={searching}
@@ -120,14 +129,14 @@ export function LanPage({ db, lan, toast }: PageProps) {
   const [name, rename] = useState<string>(),
     [ip, host] = useState(''),
     [current, setDevice] = useState(''),
-    [section, setSection] = useState('成员与设备'),
+    [section, setSection] = useState('共享文件'),
     [pendingMember, setPendingMember] = useState(''),
     [query, search] = useState(''),
     [busy, working] = useState(false)
   if (!native || !s)
     return (
       <section className="card lanPad">
-        <h1>局域网协作</h1>
+        <h1>共享目录</h1>
         <p>
           {error || (!native ? '请打开桌面版使用局域网发现、文件互传和共享目录。' : '正在读取本机设备…')}
         </p>
@@ -181,11 +190,10 @@ export function LanPage({ db, lan, toast }: PageProps) {
   const header = (
     <>
       <div className="lanLine">
-        <h1>局域网协作</h1>
-        <span className={'lanState ' + (s.online ? 'on' : '')}>
-          <i />
-          {s.online ? '在线' : '离线'}
-        </span>
+        <h1>共享目录</h1>
+        {!s.online && section !== '成员与设备' && (
+          <DiscoverButton lan={lan} toast={toast} disabled={busy} goOnline={goOnline} />
+        )}
         <div className="spacer" />
         {(
           [
@@ -200,41 +208,43 @@ export function LanPage({ db, lan, toast }: PageProps) {
           </button>
         ))}
       </div>
-      <div className="card lanPad lanProfile">
-        <div className="lanLine">
-          <span className="lanBadge">
-            <Monitor />
-          </span>
-          <b>本机</b>
-          <input
-            aria-label="本机名称"
-            maxLength={40}
-            value={name ?? s.name}
-            onChange={(e) => rename(e.target.value)}
-          />
-          {name !== undefined && (
-            <button className="lite" onClick={() => profile(s.online)}>
-              保存名称
+      {section === '成员与设备' && (
+        <div className="card lanPad lanProfile">
+          <div className="lanLine">
+            <span className="lanBadge">
+              <Monitor />
+            </span>
+            <b>本机</b>
+            <input
+              aria-label="本机名称"
+              maxLength={40}
+              value={name ?? s.name}
+              onChange={(e) => rename(e.target.value)}
+            />
+            {name !== undefined && (
+              <button className="lite" onClick={() => profile(s.online)}>
+                保存名称
+              </button>
+            )}
+            <div className="spacer" />
+            <small>{s.ips.join(' · ') || '未发现局域网地址'}</small>
+            <button
+              disabled={busy}
+              className={'btn ' + (!s.online ? 'primary' : '')}
+              onClick={() => profile(!s.online)}
+            >
+              <Radio />
+              {s.online ? '下线' : '上线'}
             </button>
-          )}
-          <div className="spacer" />
-          <small>{s.ips.join(' · ') || '未发现局域网地址'}</small>
-          <button
-            disabled={busy}
-            className={'btn ' + (!s.online ? 'primary' : '')}
-            onClick={() => profile(!s.online)}
-          >
-            <Radio />
-            {s.online ? '下线' : '上线'}
-          </button>
+          </div>
+          <p>
+            本机标识 <strong>{fingerprint(s.id)}</strong>　
+            {s.online
+              ? '所有本机工作室在线。切换工作室或关闭窗口不影响协作，手动下线会同时停止所有工作室的访问。'
+              : '上线后所有本机工作室都可被发现。请核对设备并关联成员后再开放权限。'}
+          </p>
         </div>
-        <p>
-          本机标识 <strong>{fingerprint(s.id)}</strong>　
-          {s.online
-            ? '所有本机工作室在线。切换工作室或关闭窗口不影响协作，手动下线会同时停止所有工作室的访问。'
-            : '上线后所有本机工作室都可被发现。请核对设备并关联成员后再开放权限。'}
-        </p>
-      </div>
+      )}
       {s.progress && (
         <div className="card lanPad lanLine">
           <b>正在传输</b>
@@ -246,7 +256,7 @@ export function LanPage({ db, lan, toast }: PageProps) {
         </div>
       )}
       <nav className="lanViews" aria-label="局域网视图">
-        {['成员与设备', '共享文件', '共享权限'].map((label) => (
+        {['共享文件', '会话文件', '共享权限', '成员与设备'].map((label) => (
           <button key={label} aria-pressed={section === label} onClick={() => setSection(label)}>
             {label}
           </button>
@@ -258,7 +268,9 @@ export function LanPage({ db, lan, toast }: PageProps) {
     return (
       <section className="lan">
         {header}
-        {section === '共享权限' ? (
+        {section === '会话文件' ? (
+          <ChatFiles status={s} toast={toast} />
+        ) : section === '共享权限' ? (
           <SharingSettings {...{ db, toast, peers }} />
         ) : (
           <ShareBrowser {...{ db, lan, toast }} />
@@ -312,7 +324,7 @@ export function LanPage({ db, lan, toast }: PageProps) {
               </button>
             ))}
             {!visible.length && (
-              <p>{people.length ? '没有匹配的成员' : '请在工作室设置中添加分组成员。'}</p>
+              <p>{people.length ? '没有匹配的成员' : '请在「成员列表」中添加成员。'}</p>
             )}
           </div>
           <div className="lanLine lanOthers">
@@ -486,6 +498,8 @@ function PeerPanel({
     [err, error] = useState(''),
     [busy, working] = useState(false),
     [revision, bump] = useState(0)
+  const [tiles, setTiles] = useTiles()
+  const [fileSearch, findFile] = useState('')
   const [path, cd] = useState<string[]>(startPath ?? []),
     [files, list] = useState<Entry[]>([]),
     [selection, select] = useState(''),
@@ -542,6 +556,7 @@ function PeerPanel({
   function changePath(next: string[]) {
     allow(undefined)
     cd(next)
+    findFile('')
     select('')
     list([])
     ask(undefined)
@@ -558,7 +573,7 @@ function PeerPanel({
       })
       if (result === null && op !== 'grant') return
       ask(undefined)
-      select('')
+      if (op !== 'preview') select('')
       toast(result?.warning || label || (result?.count ? '已传输 ' + result.count + ' 项' : '操作完成'))
       await refresh()
     } catch (e) {
@@ -659,23 +674,21 @@ function PeerPanel({
               onChange={(e) => setGrant({ ...grant, alias: e.target.value })}
             />
           </label>
-          <label>
+          <div className="memberChoose">
             关联成员
-            <select
+            <MemberPicker
+              label="关联成员"
               value={grant.member}
-              onChange={(e) => setGrant({ ...grant, member: e.target.value })}
-            >
-              <option value="">不关联任务</option>
-              {grant.member && !db.members.some((m) => m.id === grant.member) && (
-                <option value={grant.member}>成员已删除，请重新选择</option>
-              )}
-              {db.members.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {groupName(db, m.group)} · {m.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              pick={(member) => setGrant({ ...grant, member })}
+              options={[
+                { id: '', name: '不关联任务', detail: '仅保存设备设置' },
+                ...db.members.map((m) => ({ id: m.id, name: m.name, detail: groupName(db, m.group) })),
+              ]}
+            />
+            {grant.member && !db.members.some((m) => m.id === grant.member) && (
+              <small>成员已删除，请重新选择</small>
+            )}
+          </div>
           <small>关联后可使用该成员的项目和共享权限。请先核对设备标识。</small>
           <label>
             共享目录
@@ -792,62 +805,76 @@ function PeerPanel({
                   </button>
                 </form>
               )}
-              <div className="lanFiles">
-                {files.map((row) => (
-                  <div
-                    className={'lanEntry ' + (row.name === selection ? 'chosen' : '')}
-                    key={row.name}
-                    onClick={() => select(row.name)}
-                  >
-                    <button
-                      title={row.name}
-                      onClick={() => {
-                        if (row.folder) changePath([...path, row.name])
-                      }}
+              <div className="lanLine fileTools">
+                <input
+                  type="search"
+                  placeholder="搜索当前目录"
+                  aria-label="搜索当前目录"
+                  value={fileSearch}
+                  onChange={(e) => findFile(e.target.value)}
+                />
+                <div className="spacer" />
+                <LayoutButtons tiles={tiles} setTiles={setTiles} />
+              </div>
+              <div className={'lanFiles ' + (tiles ? 'fileTiles' : '')}>
+                {files
+                  .filter((row) => row.name.toLowerCase().includes(fileSearch.trim().toLowerCase()))
+                  .map((row) => (
+                    <div
+                      className={'lanEntry ' + (row.name === selection ? 'chosen' : '')}
+                      key={row.name}
+                      onClick={() => select(row.name)}
                     >
-                      {row.folder ? <Folder /> : <File />}
-                      <span>{row.name}</span>
-                    </button>
-                    {row.access !== undefined && <small>{row.access === 2 ? '读写' : '只读'}</small>}
-                    <small title={new Date(row.time * 1000).toLocaleString()}>
-                      {row.folder ? '文件夹' : size(row.size)}
-                    </small>
-                    <button
-                      className="icon"
-                      title="复制到系统剪贴板"
-                      onClick={() => act('copy', row, '已复制，可在本机粘贴')}
-                    >
-                      <Copy />
-                    </button>
-                    <button
-                      className="icon"
-                      title="下载到本地"
-                      onClick={() => act('download', row, '已保存到本地')}
-                    >
-                      <Download />
-                    </button>
-                    {(row.access ?? rights.access) === 2 && (
-                      <>
-                        {!row.pinned && (
+                      <button
+                        title={row.name}
+                        onClick={() => {
+                          if (row.folder) changePath([...path, row.name])
+                          else act('preview', row, '已打开缓存副本')
+                        }}
+                      >
+                        {row.folder ? <Folder /> : <File />}
+                        <span>{row.name}</span>
+                      </button>
+                      {row.access !== undefined && <small>{row.access === 2 ? '读写' : '只读'}</small>}
+                      <small title={new Date(row.time * 1000).toLocaleString()}>
+                        {row.folder ? '文件夹' : size(row.size)}
+                      </small>
+                      <button
+                        className="icon"
+                        title="复制到系统剪贴板"
+                        onClick={() => act('copy', row, '已复制，可在本机粘贴')}
+                      >
+                        <Copy />
+                      </button>
+                      <button
+                        className="icon"
+                        title="下载到本地"
+                        onClick={() => act('download', row, '已保存到本地')}
+                      >
+                        <Download />
+                      </button>
+                      {(row.access ?? rights.access) === 2 && (
+                        <>
+                          {!row.pinned && (
+                            <button
+                              className="icon"
+                              title="重命名"
+                              onClick={() => ask({ op: 'rename', name: row.name, to: row.name })}
+                            >
+                              <Pencil />
+                            </button>
+                          )}
                           <button
                             className="icon"
-                            title="重命名"
-                            onClick={() => ask({ op: 'rename', name: row.name, to: row.name })}
+                            title="移到回收站"
+                            onClick={() => ask({ op: 'trash', name: row.name, to: '' })}
                           >
-                            <Pencil />
+                            <Trash2 />
                           </button>
-                        )}
-                        <button
-                          className="icon"
-                          title="移到回收站"
-                          onClick={() => ask({ op: 'trash', name: row.name, to: '' })}
-                        >
-                          <Trash2 />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                ))}
+                        </>
+                      )}
+                    </div>
+                  ))}
               </div>
               {!files.length && <p className="lanBlank">此目录暂无文件</p>}
               <p>
@@ -871,7 +898,17 @@ function PersonalTasks({ shared, toast }: { shared: SharedWorkspace; toast: Page
   useEffect(() => {
     if (!view?.db.projects.some((p) => p.id === focus)) focusProject('')
   }, [view, focus])
-  if (!view) return <p>{shared.error || '正在读取已授权的项目…'}</p>
+  if (!view)
+    return (
+      <>
+        <p>{shared.error || '正在读取已授权的项目…'}</p>
+        {shared.error && (
+          <p>
+            项目需要工作室主机在线。仍可通过「消息」联系其他在线成员。管理本机成员请点「返回本机工作室」。
+          </p>
+        )}
+      </>
+    )
   const { db, mine, rights, memberId, rev } = view
   const byId = new Map(db.projects.map((p) => [p.id, p]))
   const own = new Set(mine)
@@ -1039,7 +1076,9 @@ type InviteRow = {
   name: string
   expires: number
 }
-export function PermissionPage(props: PageProps & { byMember?: boolean }) {
+export function PermissionPage(
+  props: PageProps & { byMember?: boolean; person: string; add: (id?: string) => void },
+) {
   const projects = props.db.projects.filter((p) => !p.deletedAt && p.stage !== 'discard')
   const [choice, select] = useState('')
   const [batch, switchBatch] = useState(!!props.byMember)
@@ -1048,6 +1087,12 @@ export function PermissionPage(props: PageProps & { byMember?: boolean }) {
     <div className="rightsPage">
       <div className="heading">
         <h1>成员权限</h1>
+        <div className="spacer" />
+        <DiscoverButton lan={props.lan} toast={props.toast} disabled={false} />
+        <button className="btn" onClick={() => props.add()}>
+          <Plus />
+          添加成员
+        </button>
         <div className="seg">
           <button
             className={!batch ? 'on' : ''}
@@ -1061,8 +1106,20 @@ export function PermissionPage(props: PageProps & { byMember?: boolean }) {
           </button>
         </div>
       </div>
+      {!!available(props.db, props.lan.status?.peers ?? []).length && (
+        <div className="nearbyMembers">
+          <b>发现的设备</b>
+          {available(props.db, props.lan.status?.peers ?? []).map((o) => (
+            <button className="lite" title={o.detail} key={o.id} onClick={() => props.add(o.id)}>
+              <Plus />
+              {o.name} · {o.detail.split(' · ')[0]}
+            </button>
+          ))}
+        </div>
+      )}
       {batch ? (
         <BatchPermissions
+          initial={props.person}
           db={props.db}
           projects={projects}
           status={props.lan.status}
@@ -1297,7 +1354,7 @@ export function ProjectInvite({
               save={saveBatch}
             />
           </div>
-          <p>可勾选离线成员。保存权限时自动加入项目，未关联设备的成员可在「局域网协作」中绑定。</p>
+          <p>可勾选离线成员。保存权限时自动加入项目，未关联设备的成员可在「成员列表」中绑定。</p>
           <div className="lanLine passRow">
             <b>多人邀请链接</b>
             <div className="spacer" />
