@@ -178,7 +178,9 @@ impl Lan {
             "status" => return Ok(self.status()),
             "discover" => self.discover()?,
             "my_shares" | "share_rule" => return self.sharing_action(op, &v),
-            "add_members" | "issue" | "invites" | "revoke" => return self.invite_action(op, &v),
+            "add_members" | "issue" | "invites" | "revoke" | "set_rights" => {
+                return self.invite_action(op, &v)
+            }
             "dismiss" => self.access.lock().unwrap().pending = None,
             "join" => {
                 let (host, ip, token) = invite::parse(text(&v, "link")?)?;
@@ -243,10 +245,13 @@ impl Lan {
                         "请关联正式工作室中存在的成员"
                     );
                 }
+                let mut access = self.access.lock().unwrap();
                 if v["revokeAll"] == true {
-                    self.access.lock().unwrap().revoke_device(id)?;
+                    access.revoke_device(id)?;
                 }
-                self.config.lock().unwrap().save(row)?;
+                let mut cfg = self.config.lock().unwrap();
+                cfg.save(row)?;
+                access.prune_rules(&cfg)?;
             }
             "open" => {
                 let folder = match v["folder"].as_str() {
@@ -258,7 +263,8 @@ impl Lan {
                 files::base(&self.home, folder)?;
                 open::that(self.home.join(folder))?;
             }
-            "tasks" | "report" | "list" | "mkdir" | "rename" | "trash" => {
+            "shared_view" | "shared_save" | "shared_export" | "tasks" | "report" | "list"
+            | "mkdir" | "rename" | "trash" => {
                 let mut req = v.clone();
                 req["op"] = json!(op);
                 return Ok(self.remote(id, req)?.1);

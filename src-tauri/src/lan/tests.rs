@@ -604,3 +604,198 @@ fn studio_switch_keeps_authenticated_reports_live_and_isolated() -> Result<()> {
     primary.profile("主机", false)?;
     Ok(())
 }
+
+#[test]
+fn two_of_ten_shared_projects_enforce_scoped_reads_writes_exports_and_revocation() -> Result<()> {
+    let (home, mut store, mut db, _) = crate::tests::fixture()?;
+    db["members"] =
+        json!([{"id":"m1","group":"a0","name":"小夏"},{"id":"m2","group":"a0","name":"林清"}]);
+    db["projects"][0]["stage"] = json!("active");
+    db["projects"][0]["dir"] = json!("d0");
+    db["projects"][0]["notes"] = json!("资料备注");
+    for i in 2..=10 {
+        let mut p = db["projects"][0].clone();
+        p["id"] = json!(format!("p{i}"));
+        p["code"] = json!(format!("AIGC{i}"));
+        p["files"] = json!([]);
+        p["title"] = if i == 2 {
+            json!("夏日")
+        } else {
+            json!(format!("隐藏项目{i}"))
+        };
+        if i > 2 {
+            p["dir"] = json!("d1");
+        }
+        db["projects"].as_array_mut().unwrap().push(p);
+    }
+    for i in 1..=10 {
+        db["tasks"].as_array_mut().unwrap().push(json!({"id":format!("t{i}"),"pid":format!("p{i}"),"assignee":"m1","group":"a0","day":"2026-02-12","notes":format!("排期{i}"),"done":false}));
+    }
+    db["tasks"].as_array_mut().unwrap().push(json!({"id":"other","pid":"p1","assignee":"m2","group":"a0","day":"2026-02-12","notes":"团队备注","done":false}));
+    db["actual"] = json!({"2026-02-15":999});
+    db["marks"] = json!({"a0:2026-02-12":{"text":"全局标注","color":"red"}});
+    db["logs"] = json!([{"time":"2026","text":"私有日志"}]);
+    store.commit(db, None, None)?;
+    let client = tempfile::tempdir()?;
+    let a = node(client.path())?;
+    a.config.lock().unwrap().online = true;
+    let host = node(home.path())?;
+    host.config.lock().unwrap().save(Contact {
+        id: a.key.id.clone(),
+        alias: "夏".into(),
+        member: "m1".into(),
+        access: 0,
+        inbox: false,
+    })?;
+    let mut keys = vec![];
+    for pid in ["p1", "p2"] {
+        host.action("add_members", json!({"pid":pid,"members":["m1"]}), vec![])?;
+        keys.push(host.action("invites", json!({"pid":pid}), vec![])?[0]["key"].clone());
+    }
+    let ro = json!({"report":false,"team":false,"details":false,"edit":false,"assign":false,"deliver":false,"export":false});
+    let full = json!({"report":true,"team":true,"details":true,"edit":true,"assign":true,"deliver":true,"export":true});
+    host.action(
+        "set_rights",
+        json!({"pid":"p2","member":"m1","key":keys[1],"rights":ro}),
+        vec![],
+    )?;
+    drop(host);
+    let host = node(home.path())?;
+    host.profile("制作", true)?;
+    a.test_port.store(host.test_port.load(SeqCst), SeqCst);
+    a.action("probe", json!({"ip":"127.0.0.1"}), vec![])?;
+    let read = |op: &str| a.action(op, json!({"id":host.key.id}), vec![]);
+    let save = |rev: &Value, pid: &str, fields: Value, tasks: Value| {
+        a.action(
+            "shared_save",
+            json!({"id":host.key.id,"pid":pid,"rev":rev,"fields":fields,"tasks":tasks}),
+            vec![],
+        )
+    };
+    let view = read("shared_view")?;
+    let visible = &view["db"];
+    assert_eq!(visible["projects"].as_array().unwrap().len(), 2);
+    assert_eq!(visible["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(visible["members"].as_array().unwrap().len(), 1);
+    assert_eq!(visible["groups"].as_array().unwrap().len(), 2);
+    assert_eq!(visible["actual"], json!({}));
+    for hidden in [
+        "隐藏项目",
+        "私有日志",
+        "全局标注",
+        "资料备注",
+        "团队备注",
+        "原稿",
+        "林清",
+        "排期10",
+    ] {
+        assert!(!view.to_string().contains(hidden), "leaked {hidden}");
+    }
+    assert!(read("shared_export").is_err());
+    assert!(save(&view["rev"], "p1", json!({"notes":"不可修改"}), json!([])).is_err());
+    let board = read("tasks")?;
+    assert_eq!(board["stats"]["projects"], 2);
+    assert_eq!(board["stats"]["episodes"], 16);
+    assert!(a
+        .action(
+            "report",
+            json!({"id":host.key.id,"rev":board["rev"],"task":"t2","notes":"不可回报","done":true}),
+            vec![]
+        )
+        .is_err());
+    let mut my_job = visible["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["pid"] == "p1")
+        .unwrap()
+        .clone();
+    my_job["day"] = json!("2026-02-18");
+    assert!(save(&view["rev"], "p1", json!({}), json!([my_job])).is_err());
+    my_job["day"] = json!("2026-02-12");
+    my_job["notes"] = json!("完成分镜");
+    save(&view["rev"], "p1", json!({}), json!([my_job]))?;
+    assert_eq!(store.load()?.db["tasks"][0]["notes"], "完成分镜");
+    let grant = |r: &Value| {
+        host.action(
+            "set_rights",
+            json!({"pid":"p1","member":"m1","key":keys[0],"rights":r}),
+            vec![],
+        )
+    };
+    grant(&full)?;
+    let scoped = read("shared_view")?;
+    assert_eq!(scoped["db"]["tasks"].as_array().unwrap().len(), 3);
+    assert!(scoped.to_string().contains("团队备注"));
+    assert!(!scoped.to_string().contains("隐藏项目"));
+    let exported = read("shared_export")?;
+    assert_eq!(exported["db"]["projects"].as_array().unwrap().len(), 1);
+    assert!(!exported.to_string().contains("夏日"));
+    assert!(exported.get("roster").is_none());
+    let rev = &scoped["rev"];
+    for pid in ["p2", "p3"] {
+        assert!(save(rev, pid, json!({"title":"不允许"}), json!([])).is_err());
+    }
+    for fields in [
+        json!({"deletedAt":"2026-01-01T00:00:00Z"}),
+        json!({"stage":"discard"}),
+        json!({"files":[]}),
+        json!({"members":[]}),
+    ] {
+        assert!(save(rev, "p1", fields, json!([])).is_err());
+    }
+    let mut task = scoped["db"]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "t1")
+        .unwrap()
+        .clone();
+    task["assignee"] = json!("m2");
+    task["id"] = json!("t3");
+    assert!(save(rev, "p1", json!({}), json!([task])).is_err());
+    task["id"] = json!("t1");
+    save(rev, "p1", json!({"notes":"修改成功"}), json!([task]))?;
+    assert!(save(rev, "p1", json!({"notes":"过期修改"}), json!([])).is_err());
+    let after = store.load()?.db;
+    assert_eq!(after["projects"].as_array().unwrap().len(), 10);
+    assert_eq!(after["projects"][0]["notes"], "修改成功");
+    assert_eq!(after["tasks"][0]["assignee"], "m2");
+    assert_eq!(after["tasks"][2]["assignee"], "m1");
+    assert_eq!(after["actual"]["2026-02-15"], 999);
+    let latest = read("shared_view")?;
+    save(
+        &latest["rev"],
+        "p1",
+        json!({"stage":"film","film":"2026-02-15","hidden":false}),
+        json!([]),
+    )?;
+    let last = read("shared_view")?;
+    grant(&ro)?;
+    assert!(save(&last["rev"], "p1", json!({"stage":"done"}), json!([])).is_err());
+    assert!(read("shared_export").is_err());
+    host.action("revoke", json!({"pid":"p1","key":keys[0]}), vec![])?;
+    let one = read("shared_view")?;
+    assert_eq!(one["db"]["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(one["db"]["projects"][0]["id"], "p2");
+    let issued = host.action("issue", json!({"pid":"p2","ip":"127.0.0.1"}), vec![])?;
+    a.action("join", json!({"link":issued["link"]}), vec![])?;
+    let invites = host.action("invites", json!({"pid":"p2"}), vec![])?;
+    let device = invites
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["kind"] == "device")
+        .unwrap();
+    assert_eq!(device["rights"], ro);
+    host.action("revoke", json!({"pid":"p2","key":keys[1]}), vec![])?;
+    assert_eq!(read("shared_view")?["rights"]["p2"], ro);
+    host.action("revoke", json!({"pid":"p2","key":device["key"]}), vec![])?;
+    assert!(read("shared_view").is_err());
+    host.action("add_members", json!({"pid":"p2","members":["m1"]}), vec![])?;
+    let again = read("shared_view")?;
+    assert_eq!(again["rights"]["p2"]["report"], true);
+    assert_eq!(again["rights"]["p2"]["assign"], false);
+    host.profile("制作", false)?;
+    Ok(())
+}

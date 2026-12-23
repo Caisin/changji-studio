@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import {
   Network,
+  ShieldCheck,
+  Monitor,
   Clapperboard,
   LayoutDashboard,
   Files,
@@ -112,10 +114,12 @@ import './style.css'
 import { StudioMenu, MyStatus } from './StudioMenu'
 import { loadDirectory, scoped } from './studios'
 import { command } from './lanApi'
-import { LanPage, useLan, ProjectInvite, MemberHome } from './Lan'
+import { type StudioPage, useSharedWorkspace, RightsSummary, type Rights } from './ProjectRights'
+import { LanPage, useLan, ProjectInvite, MemberHome, PermissionPage } from './Lan'
 
 const pages = {
   lan: '局域网协作',
+  rights: '成员权限',
   home: '制作总览',
   pool: '剧本池',
   active: '导演制作',
@@ -133,6 +137,7 @@ const pages = {
 type Page = keyof typeof pages
 const icons: Record<Page, LucideIcon> = {
   lan: Network,
+  rights: ShieldCheck,
   home: LayoutDashboard,
   pool: Files,
   active: Clapperboard,
@@ -194,9 +199,20 @@ function Avatar({ name, i }: { name: string; i: number }) {
     </span>
   )
 }
-function App() {
-  const [page, setPage] = useState<Page>('home'),
-    [db, setDb] = useState<DB>(empty),
+const studioPages: StudioPage[] = ['home', 'pool', 'active', 'plan', 'a', 'e', 'film', 'done']
+type Remote = {
+  id: string
+  name: string
+  page: StudioPage
+  switcher: ReactNode
+  myStatus: ReactNode
+  back: () => void
+  files: () => void
+  exit: () => void
+}
+function App({ remote }: { remote?: Remote }) {
+  const [page, setPage] = useState<Page>(remote?.page ?? 'home'),
+    [localDb, setDb] = useState<DB>(empty),
     [example, setExample] = useState(false),
     [root, setRoot] = useState(''),
     [missing, setMissing] = useState<string[]>([]),
@@ -222,6 +238,21 @@ function App() {
   const [watch, setWatch] = useState(() => localStorage.getItem(scoped('watch')) === 'on')
   const scroll = useRef<HTMLDivElement>(null)
   const now = clock
+  const [sharedPage, openShared] = useState<StudioPage>()
+  const shared = useSharedWorkspace(remote?.id || '', !!editor || busy)
+  const db = shared.data?.db ?? localDb
+  const dispatchDb = shared.data?.roster ? { ...db, ...shared.data.roster } : db
+  const can = (pid: string, k: keyof Rights) => !remote || !!shared.data?.rights[pid]?.[k]
+  const scopeKey = JSON.stringify(shared.data?.rights)
+  const [editorScope, setEditorScope] = useState(scopeKey)
+  useEffect(() => {
+    if (remote) {
+      setEditorScope(scopeKey)
+      edit(null)
+      setClip(null)
+    }
+  }, [scopeKey])
+
   function toast(s: string) {
     notify(s)
     clearTimeout(timer.current)
@@ -292,7 +323,9 @@ function App() {
     nextEditor: Editor | null = null,
   ) {
     return run(async () => {
-      const b = structuredClone(example && real ? validate((await io<View>('load')).db) : db)
+      const b = structuredClone(
+        remote ? dispatchDb : example && real ? validate((await io<View>('load')).db) : db,
+      )
       change(b)
       assertAssignments(b)
       const changes = example && real ? [] : taskChanges(db, b)
@@ -318,7 +351,8 @@ function App() {
           changes: changes.length && !label.startsWith('撤销改派') ? changes : undefined,
         })
         b.logs = b.logs.slice(0, 1500)
-        if (example && !real) setDb(b)
+        if (remote) await shared.save(b)
+        else if (example && !real) setDb(b)
         else {
           const v = await io<View | null>(op, b)
           if (!v) return
@@ -438,7 +472,7 @@ function App() {
       toast(result.warning || summary)
     })
   }
-  const lan = useLan()
+  const lan = useLan(!remote)
   const [hostId, setHost] = useState(() => localStorage.getItem(scoped('host-id')) || '')
   const [memberView, setMemberView] = useState<'projects' | 'invite' | 'files'>('projects')
   function selectHost(id: string) {
@@ -446,9 +480,10 @@ function App() {
     setHost(id)
   }
   const [memberMode, enterMember] = useState(
-    () => native && localStorage.getItem('joined-mode') === 'on',
+    () => !remote && native && localStorage.getItem('joined-mode') === 'on',
   )
   function switchMode(joined: boolean) {
+    openShared(undefined)
     enterMember(joined)
     localStorage.setItem('joined-mode', joined ? 'on' : 'off')
     setMenu('')
@@ -473,7 +508,7 @@ function App() {
         synced.current = changes
         if (v.db && v.db.rev > db.rev) {
           apply(v)
-          toast('协作成员已更新任务进度')
+          toast('协作成员已更新项目或任务')
         }
       })
       .catch((e) => {
@@ -486,17 +521,18 @@ function App() {
   const importRef = useRef(importBatch)
   importRef.current = importBatch
   useEffect(() => {
-    start()
+    if (!remote) start()
     const interval = window.setInterval(() => setClock(today()), 30000)
-    const off = native
-      ? getCurrentWebview().onDragDropEvent(({ payload: e }) => {
-          if (e.type === 'drop') {
-            setDrag(false)
-            if (lanPage.current) window.dispatchEvent(new CustomEvent('lan-drop', { detail: e.paths }))
-            else importRef.current(e.paths)
-          } else setDrag(e.type !== 'leave')
-        })
-      : null
+    const off =
+      native && !remote
+        ? getCurrentWebview().onDragDropEvent(({ payload: e }) => {
+            if (e.type === 'drop') {
+              setDrag(false)
+              if (lanPage.current) window.dispatchEvent(new CustomEvent('lan-drop', { detail: e.paths }))
+              else importRef.current(e.paths)
+            } else setDrag(e.type !== 'leave')
+          })
+        : null
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         edit(null)
@@ -609,7 +645,7 @@ function App() {
   const exportExcel = () =>
     run(async () => {
       const { excelBytes } = await import('./excel')
-      const bytes = await excelBytes(db)
+      const bytes = await excelBytes(remote ? await shared.exportDb() : db)
       if (await io('xlsx', Array.from(bytes))) toast('已导出 Excel 工作簿')
     })
   const exportData = () =>
@@ -617,6 +653,7 @@ function App() {
       if (await io('csv', csv(db))) toast('已导出 CSV')
     })
   function nav(key: Page) {
+    if (remote && !studioPages.includes(key as StudioPage)) return null
     const I = icons[key]
     return (
       <button
@@ -663,7 +700,7 @@ function App() {
       <div className="empty">
         <Files size={30} />
         <b>{label}</b>
-        {!query && filter === 'all' && (
+        {!remote && !query && filter === 'all' && (
           <button className="btn" onClick={create}>
             <Plus />
             新建项目
@@ -734,7 +771,9 @@ function App() {
                 {!compact && <td>{p.start}</td>}
                 <td>
                   {isPool
-                    ? p.files.length + ' 份'
+                    ? remote
+                      ? '未共享'
+                      : p.files.length + ' 份'
                     : isDone
                       ? p.film
                       : ['pool', 'discard'].includes(p.stage)
@@ -747,7 +786,7 @@ function App() {
                   <Chip p={p} />
                 </td>
                 <td>
-                  {p.stage === 'pool' && !compact && (
+                  {!remote && p.stage === 'pool' && !compact && (
                     <button
                       type="button"
                       className="danger poolRemove"
@@ -947,6 +986,7 @@ function App() {
     )
   }
   function newGroupButton(k: GroupKind) {
+    if (remote) return null
     return (
       <button className="btn add-group" onClick={() => edit({ type: 'add', kind: k, name: '' })}>
         <Plus />
@@ -987,7 +1027,7 @@ function App() {
           </button>
         ))}
         {newGroupButton(k)}
-        {selected && !isPending(selected) && (
+        {!remote && selected && !isPending(selected) && (
           <button
             className="delete-active"
             title={'删除' + gn(selected)}
@@ -1086,7 +1126,7 @@ function App() {
           <h1>
             {query ? '搜索结果' : pages[page]} <small>{items.length} 部</small>
           </h1>
-          {!query && page === 'pool' && (
+          {!remote && !query && page === 'pool' && (
             <button className="btn poolTrash" onClick={() => go('recycled')}>
               <Trash2 />
               剧本回收站{recycled.length ? ' · ' + recycled.length : ''}
@@ -1094,14 +1134,14 @@ function App() {
           )}
           {!query && page === 'active' ? (
             seg()
-          ) : (
+          ) : remote ? null : (
             <button className="btn" onClick={create}>
               <Plus />
               新建项目
             </button>
           )}
         </div>
-        {!query && page === 'pool' && (
+        {!remote && !query && page === 'pool' && (
           <div className="dropzone">
             <div className="bubble">
               <FolderInput />
@@ -1173,6 +1213,8 @@ function App() {
       })
     }
     function event(p: Project, d: string, t?: Task) {
+      const editable =
+        can(p.id, film ? 'deliver' : 'assign') && (!remote || film || p.stage === 'active')
       const muted = plan && p.stage !== 'active'
       const del = () => {
         if (t) commit('删除排期副本', (b) => (b.tasks = b.tasks.filter((x) => x.id !== t.id)))
@@ -1182,7 +1224,7 @@ function App() {
       return (
         <div
           key={t?.id || p.id}
-          draggable
+          draggable={editable}
           className={'entry ' + (muted ? 'muted' : t?.done || film ? 'complete' : '')}
           title={p.title + ' ' + (t && !plan ? ownerName(db, t) + ' · ' : '') + (t?.notes || p.notes)}
           onDragStart={(e) => {
@@ -1190,7 +1232,7 @@ function App() {
             e.dataTransfer.setData('text/plain', p.id + ':' + (t?.id || ''))
           }}
           onContextMenu={(e) => {
-            if (!film) {
+            if (editable && !film) {
               e.preventDefault()
               e.stopPropagation()
               copy(p, d, t)
@@ -1211,7 +1253,7 @@ function App() {
                 ? p.episodes + ' 集'
                 : [ownerName(db, t!), helperNames(db, t!), teamStatus(t!)].filter(Boolean).join(' · ')}
           </small>
-          {(plan || film) && (
+          {!remote && (plan || film) && (
             <button
               title="从日历移除"
               onClick={(e) => {
@@ -1272,7 +1314,7 @@ function App() {
                 </option>
               ))}
             </select>
-            {!people.length && <small>添加成员后即可派单到人</small>}
+            {!remote && !people.length && <small>添加成员后即可派单到人</small>}
             {people.length > 0 && (
               <button
                 className="btn"
@@ -1287,25 +1329,27 @@ function App() {
                 每周负荷
               </button>
             )}
-            {managePeople(selected)}
+            {!remote && managePeople(selected)}
           </div>
         )}
         {department && !selected ? (
           <section className="card empty">
             <Users />
-            尚未添加{pages[page]}，请先添加分组。
+            {remote ? '当前授权范围内暂无相关排期' : '尚未添加' + pages[page] + '，请先添加分组。'}
           </section>
         ) : film && menu === 'list' ? (
           <section className="card">{table(inStage('film'))}</section>
         ) : (
           <>
             <p className="hint">
-              {plan
-                ? '拖动调整展示日期，起算日保持不变。灰色表示已交片。右键复制或粘贴。'
-                : film
-                  ? '拖动调整交片日，点击周日登记实际集数。已结项剧目也计入统计。'
-                  : '点击任务可拆分集数、设置工时和协作成员。右键复制或粘贴。'}
-              {' 点击空白日期添加标注。'}
+              {remote
+                ? '仅统计已授权的项目。获准排期或交付后可拖动对应条目。'
+                : plan
+                  ? '拖动调整展示日期，起算日保持不变。灰色表示已交片。右键复制或粘贴。'
+                  : film
+                    ? '拖动调整交片日，点击周日登记实际集数。已结项剧目也计入统计。'
+                    : '点击任务可拆分集数、设置工时和协作成员。右键复制或粘贴。'}
+              {!remote && ' 点击空白日期添加标注。'}
             </p>
             {grids.map((cells, i) => (
               <section key={i} className={'card calendar ' + (scale > 1 ? 'dense' : '')}>
@@ -1322,7 +1366,7 @@ function App() {
                       <div
                         key={d}
                         className={'cell ' + (out ? 'out ' : '') + (now === d ? 'today' : '')}
-                        onClick={() => openMark(d)}
+                        onClick={() => !remote && openMark(d)}
                         onContextMenu={(e) => {
                           if (canPaste) {
                             e.preventDefault()
@@ -1375,7 +1419,7 @@ function App() {
                             .map((t) => event(find(t.pid), d, t))}
                         {film && date(d).getDay() === 0 && (
                           <small className="weekly">
-                            提交 {weekTotal(db, d)} 集 · 实际 {db.actual[d] ?? '—'}
+                            提交 {weekTotal(db, d)} 集{!remote && ' · 实际 ' + (db.actual[d] ?? '—')}
                           </small>
                         )}
                       </div>
@@ -1448,7 +1492,7 @@ function App() {
                     {groupLabels[k]} <small>{count}</small>
                   </h2>
                   {newGroupButton(k)}
-                  {selected && !isPending(selected) && (
+                  {!remote && selected && !isPending(selected) && (
                     <button
                       className="delete-active"
                       title={'删除' + gn(selected)}
@@ -1656,7 +1700,7 @@ function App() {
             className={'modal ' + (wide ? 'wide' : '')}
             onSubmit={(ev) => {
               ev.preventDefault()
-              submit()
+              if (button) submit()
             }}
           >
             <div className="bar">
@@ -1665,7 +1709,12 @@ function App() {
                 <X />
               </button>
             </div>
-            <div className="body">{children}</div>
+            <div className="body">
+              {shared.conflict && (
+                <p className="notice red">项目已更新，请保留修改内容，关闭后重新编辑。</p>
+              )}
+              {children}
+            </div>
             <footer>
               {extra}
               <span style={{ flex: 1 }} />
@@ -1775,8 +1824,11 @@ function App() {
           group={e.group}
           day={e.day}
           onDay={(day) => edit({ ...e, day })}
-          onMember={(m) =>
-            edit({ type: 'members', group: e.group, id: m.id, name: m.name, capacity: m.capacity })
+          onMember={
+            remote
+              ? undefined
+              : (m) =>
+                  edit({ type: 'members', group: e.group, id: m.id, name: m.name, capacity: m.capacity })
           }
           onEdit={(t) => edit({ type: 'task', t: { ...t } })}
         />,
@@ -2062,12 +2114,76 @@ function App() {
       )
     if (e.type === 'task') {
       const t = e.t
+      if (
+        remote &&
+        !can(t.pid, 'assign') &&
+        can(t.pid, 'report') &&
+        shared.data?.mine?.includes(t.id) &&
+        find(t.pid).stage === 'active'
+      ) {
+        return modal(
+          '回报进度',
+          <>
+            <h2>
+              {find(t.pid).title} · {t.step || gn(t.group)}
+            </h2>
+            <p>
+              {t.day} {t.end && '至 ' + t.end}　{scopeLabel(t)}　{t.hours ?? 1} 小时
+            </p>
+            <label>
+              任务状态
+              <select
+                value={+t.done}
+                onChange={(ev) => edit({ ...e, t: { ...t, done: ev.target.value === '1' } })}
+              >
+                <option value="0">进行中</option>
+                <option value="1">已完成</option>
+              </select>
+            </label>
+            <label>
+              任务备注
+              <textarea
+                value={t.notes}
+                maxLength={2000}
+                onChange={(ev) => edit({ ...e, t: { ...t, notes: ev.target.value } })}
+              />
+            </label>
+          </>,
+          () =>
+            commit('已回报进度', (b) =>
+              Object.assign(
+                b.tasks.find((row) => row.id === t.id)!,
+                { done: t.done, notes: t.notes },
+              ),
+            ),
+          '同步进度',
+        )
+      }
+      if (remote && (!can(t.pid, 'assign') || find(t.pid).stage !== 'active'))
+        return modal(
+          '任务详情',
+          <>
+            <h2>
+              {find(t.pid).title} · {t.step || gn(t.group)}
+            </h2>
+            <p>
+              {t.day} {t.end && '至 ' + t.end}　{scopeLabel(t)}　{t.done ? '已完成' : '进行中'}
+            </p>
+            <p>
+              {ownerName(db, t)}　{helperNames(db, t)}　{t.hours ?? 1} 小时
+            </p>
+            <p>{t.notes || '暂无备注'}</p>
+            <p>当前任务仅可查看。</p>
+          </>,
+          () => edit(null),
+          '关闭',
+        )
       const change = (a: Partial<Task>) => edit({ ...e, t: { ...t, ...a } })
       return modal(
         (e.newStep ? '新增工序 · ' : '') + gn(t.group) + ' · ' + find(t.pid).title,
         <>
           <TaskFields
-            db={db}
+            db={dispatchDb}
             t={t}
             change={change}
             key={t.id}
@@ -2130,7 +2246,7 @@ function App() {
           }),
         e.newStep ? '创建工序' : '保存',
         true,
-        !e.newStep && (
+        !remote && !e.newStep && (
           <button
             type="button"
             className="danger"
@@ -2148,6 +2264,11 @@ function App() {
     const p = e.p,
       patch = (a: Partial<Project>) => edit({ ...e, p: { ...p, ...a } })
     const isRealNew = example && e.real
+    const mayEdit = can(p.id, 'edit'),
+      mayAssign = can(p.id, 'assign'),
+      mayDeliver = can(p.id, 'deliver')
+    const writable = mayEdit || mayAssign || (mayDeliver && ['film', 'done'].includes(p.stage))
+    const choices = mayAssign ? dispatchDb : db
     function field(
       label: string,
       k: 'title' | 'code' | 'episodes' | 'chief' | 'writer' | 'schedule' | 'start' | 'film',
@@ -2158,6 +2279,7 @@ function App() {
         <label>
           {label}
           <input
+            disabled={k === 'schedule' ? !mayAssign : k === 'film' ? !mayDeliver : !mayEdit}
             value={type === 'number' && !p[k] ? '' : p[k]}
             type={type}
             required={req}
@@ -2182,7 +2304,7 @@ function App() {
     const save = (dest?: Stage) => {
       const next = structuredClone(p)
       next.title = next.title.trim()
-      next.code = projectCode(next.code)
+      if (!remote || next.code !== find(p.id)?.code) next.code = projectCode(next.code)
       if (
         !next.title ||
         !next.start ||
@@ -2242,7 +2364,8 @@ function App() {
             <Chip p={p} />
           </div>
         )}
-        {!e.isNew && !example && p.stage !== 'discard' && (
+        {remote && shared.data?.rights[p.id] && <RightsSummary rights={shared.data.rights[p.id]} />}
+        {!remote && !e.isNew && !example && p.stage !== 'discard' && (
           <ProjectInvite pid={p.id} db={db} lan={lan} toast={toast} />
         )}
         <div className="formgrid">
@@ -2255,12 +2378,12 @@ function App() {
             <label>
               导演
               <select
-                disabled={!['pool', 'active'].includes(p.stage)}
+                disabled={!mayAssign || !['pool', 'active'].includes(p.stage)}
                 value={p.dir}
                 onChange={(v) => patch({ dir: v.target.value })}
               >
                 {p.stage !== 'active' && <option value="">{p.formerDirector || '未分配'}</option>}
-                {dirs.map((g) => (
+                {groups(choices, 'd').map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.name}
                   </option>
@@ -2284,14 +2407,14 @@ function App() {
               : p.files.some((f) => f.translation && f.date)
                 ? '翻译本日期优先'
                 : '按接本日期起算'}
-            {p.hidden && (
+            {mayDeliver && p.hidden && (
               <button type="button" className="link" onClick={() => patch({ hidden: false })}>
                 恢复交片日历显示
               </button>
             )}
           </div>
         )}
-        {!isRealNew && p.dir && ['pool', 'active'].includes(p.stage) && (
+        {mayAssign && !isRealNew && p.dir && ['pool', 'active'].includes(p.stage) && (
           <div className="formgrid two">
             {(['a', 'e'] as const).map((k) => {
               const allTasks = currentTasks.filter((t) => t.group.startsWith(k))
@@ -2299,7 +2422,7 @@ function App() {
               const which = e[k] ?? ts[0]?.group ?? ''
               const key = k === 'a' ? 'aOwner' : 'eOwner'
               const chosen = e[key] ?? (ts[0]?.assignee || '')
-              const options = roster(db, which)
+              const options = roster(choices, which)
               const mixed = ts.some((t) => t.assignee !== ts[0]?.assignee)
               return (
                 <div className="dispatch" key={k}>
@@ -2311,7 +2434,7 @@ function App() {
                     >
                       <option value="">{ts.length ? '移至待分配' : '未分配'}</option>
                       {ts[0] && isPending(ts[0].group) && <option value={ts[0].group}>待分配</option>}
-                      {groups(db, k).map((g) => (
+                      {groups(choices, k).map((g) => (
                         <option key={g.id} value={g.id}>
                           {g.name}
                         </option>
@@ -2367,50 +2490,69 @@ function App() {
         <label>
           项目备注
           <textarea
-            placeholder="添加制作要求、交片说明…"
+            disabled={!mayEdit}
+            placeholder={can(p.id, 'details') ? '添加制作要求、交片说明…' : '未开放项目详情'}
             value={p.notes}
             onChange={(v) => patch({ notes: v.target.value })}
           />
         </label>
-        {p.files.map((f) => (
-          <button
-            type="button"
-            key={f.id}
-            className="file"
-            onClick={() =>
-              run(async () => {
-                await io('open', f.id)
-              })
-            }
-          >
-            <FileText />
-            {f.name} {missing.includes(f.id) ? ' · 文件丢失' : '↗'}
-          </button>
-        ))}
+        {remote && currentTasks.length > 0 && (
+          <div className="projectTasks">
+            <b>
+              {can(p.id, 'team') ? '团队任务' : '我的任务'} · {currentTasks.length}
+            </b>
+            {currentTasks.map((t) => (
+              <button type="button" key={t.id} onClick={() => edit({ type: 'task', t: { ...t } })}>
+                {t.day}
+                <span>
+                  {gn(t.group)} · {t.step || '制作任务'} · {ownerName(db, t)} {scopeLabel(t)}
+                </span>
+                <small>{t.done ? '已完成' : '进行中'}</small>
+                <ChevronRight />
+              </button>
+            ))}
+          </div>
+        )}
+        {!remote &&
+          p.files.map((f) => (
+            <button
+              type="button"
+              key={f.id}
+              className="file"
+              onClick={() =>
+                run(async () => {
+                  await io('open', f.id)
+                })
+              }
+            >
+              <FileText />
+              {f.name} {missing.includes(f.id) ? ' · 文件丢失' : '↗'}
+            </button>
+          ))}
         {!e.isNew && (
           <div className="row actions">
-            {p.stage === 'active' ? (
+            {mayDeliver && p.stage === 'active' ? (
               <>
                 {action('提交成片', 'film')}
-                {action('撤回剧本池', 'pool')}
+                {!remote && action('撤回剧本池', 'pool')}
               </>
-            ) : p.stage === 'film' ? (
+            ) : mayDeliver && p.stage === 'film' ? (
               <>
                 {action('完成结项', 'done')}
-                {p.dir ? action('撤回制作', 'active') : action('撤回剧本池', 'pool')}
+                {p.dir ? action('撤回制作', 'active') : !remote && action('撤回剧本池', 'pool')}
               </>
-            ) : p.stage === 'done' ? (
+            ) : mayDeliver && p.stage === 'done' ? (
               action('撤回至已交片', 'film')
             ) : null}
-            {['active', 'pool'].includes(p.stage) && action('退回', 'discard')}
+            {!remote && ['active', 'pool'].includes(p.stage) && action('退回', 'discard')}
             {p.stage === 'discard' && action('恢复项目', p.previous || 'pool')}
           </div>
         )}
       </>,
       () => save(),
-      p.stage === 'pool' && p.dir ? '确认分配' : '保存',
+      !writable ? '' : p.stage === 'pool' && p.dir ? '确认分配' : '保存',
       true,
-      !e.isNew && ['pool', 'discard'].includes(p.stage) && (
+      !remote && !e.isNew && ['pool', 'discard'].includes(p.stage) && (
         <button
           type="button"
           className="danger"
@@ -2450,6 +2592,7 @@ function App() {
         if (id) selectHost(id)
         setMemberView(id ? 'projects' : 'invite')
         switchMode(true)
+        if (id && lan.status?.online) openShared('home')
       }}
       onLocal={(sample) => leaveJoined(sample)}
     />
@@ -2457,11 +2600,82 @@ function App() {
   const myStatus = native ? (
     <MyStatus status={lan.status} refresh={lan.refresh} toast={toast} fold={!memberMode && fold} />
   ) : null
+  const host = lan.status?.hosts?.find((h) => h.id === hostId) ?? lan.status?.hosts?.[0]
+  function sharedNav(k: StudioPage) {
+    const Icon = icons[k]
+    return (
+      <button className="nav" disabled={!lan.status?.online} onClick={() => openShared(k)}>
+        <Icon />
+        {pages[k]}
+      </button>
+    )
+  }
+  if (memberMode && sharedPage && host && lan.status?.online) {
+    const back = () => {
+      openShared(undefined)
+      setMemberView('projects')
+    }
+    return (
+      <App
+        key={host.id}
+        remote={{
+          id: host.id,
+          name: host.name,
+          page: sharedPage,
+          switcher,
+          myStatus,
+          back,
+          files: () => {
+            openShared(undefined)
+            setMemberView('files')
+          },
+          exit: () => leaveJoined(),
+        }}
+      />
+    )
+  }
   if (memberMode)
     return (
       <>
         <MemberHome
           key={hostId}
+          workspaceNav={
+            <>
+              <label>工作台</label>
+              {host && sharedNav('home')}
+              <button
+                className={'nav ' + (memberView !== 'files' ? 'current' : '')}
+                onClick={() => setMemberView('projects')}
+              >
+                <UserRoundPlus />
+                协作项目
+              </button>
+              {host && (
+                <>
+                  {sharedNav('pool')}
+                  {sharedNav('active')}
+                  {sharedNav('plan')}
+                  <label>协作分组</label>
+                  {sharedNav('a')}
+                  {sharedNav('e')}
+                </>
+              )}
+              <button
+                className={'nav ' + (memberView === 'files' ? 'current' : '')}
+                onClick={() => setMemberView('files')}
+              >
+                <FolderOpen />
+                共享文件
+              </button>
+              {host && (
+                <>
+                  <label>交付管理</label>
+                  {sharedNav('film')}
+                  {sharedNav('done')}
+                </>
+              )}
+            </>
+          }
           {...{ lan, toast, switcher, myStatus, memberView, setMemberView }}
           current={hostId}
           select={selectHost}
@@ -2485,10 +2699,25 @@ function App() {
         </button>
       </div>
     )
-  if (!ready) return <div className="empty">正在读取工作室…</div>
+  if (remote && (!shared.data || shared.error))
+    return (
+      <div className="empty failed-load">
+        <h2>{remote.name}</h2>
+        <p>{shared.error || '正在读取已授权的项目…'}</p>
+        {shared.error && (
+          <button className="btn primary" onClick={() => shared.refresh(true)}>
+            重新连接
+          </button>
+        )}
+        <button className="btn" onClick={remote.back}>
+          返回协作项目
+        </button>
+      </div>
+    )
+  if (!remote && !ready) return <div className="empty">正在读取工作室…</div>
   return (
     <div
-      className={'app ' + (fold ? 'fold' : '')}
+      className={'app ' + (remote ? 'remoteApp ' : '') + (fold ? 'fold' : '')}
       onClick={() => {
         if (menu && menu !== 'list') setMenu('')
       }}
@@ -2500,22 +2729,29 @@ function App() {
           </div>
           {!fold && <>场记统筹</>}
         </div>
-        {switcher}
+        {remote?.switcher ?? switcher}
         <nav>
           <label>工作台</label>
           {nav('home')}
-          {native && (
-            <button
-              className="nav"
-              title="协作项目"
-              onClick={() => {
-                setMemberView('projects')
-                switchMode(true)
-              }}
-            >
+          {remote ? (
+            <button className="nav" onClick={remote.back}>
               <UserRoundPlus />
-              {!fold && '协作项目'}
+              协作项目
             </button>
+          ) : (
+            native && (
+              <button
+                className="nav"
+                title="协作项目"
+                onClick={() => {
+                  setMemberView('projects')
+                  switchMode(true)
+                }}
+              >
+                <UserRoundPlus />
+                {!fold && '协作项目'}
+              </button>
+            )
           )}
           {nav('pool')}
           {nav('active')}
@@ -2523,7 +2759,15 @@ function App() {
           <label>协作分组</label>
           {nav('a')}
           {nav('e')}
-          {nav('lan')}
+          {remote ? (
+            <button className="nav" onClick={remote.files}>
+              <FolderOpen />
+              共享文件
+            </button>
+          ) : (
+            nav('lan')
+          )}
+          {!remote && native && !example && nav('rights')}
           <label>交付管理</label>
           {nav('film')}
           {nav('done')}
@@ -2534,15 +2778,23 @@ function App() {
           {nav('logs')}
           {nav('data')}
           {nav('settings')}
-          {myStatus}
+          {remote && (
+            <button className="nav" onClick={remote.exit}>
+              <Monitor />
+              返回本机工作室
+            </button>
+          )}
+          {remote?.myStatus ?? myStatus}
         </div>
       </aside>
       <main>
         <header>
-          <button title="切换侧栏" className="icon" onClick={() => setFold(!fold)}>
-            <PanelLeft />
-          </button>
-          <span className="divider" />
+          {!remote && (
+            <button title="切换侧栏" className="icon" onClick={() => setFold(!fold)}>
+              <PanelLeft />
+            </button>
+          )}
+          {!remote && <span className="divider" />}
           <span className="crumb">
             工作台 <ChevronRight /> <b>{query ? '搜索' : pages[page]}</b>
           </span>
@@ -2563,46 +2815,75 @@ function App() {
               <kbd>⌘ K</kbd>
             )}
           </div>
-          <button className="icon" title="刷新并扫描剧本池" onClick={() => importBatch(undefined, true)}>
-            <RefreshCw />
-          </button>
-          <button className="icon" title="导出 Excel" onClick={exportExcel}>
-            <FileSpreadsheet />
-          </button>
-          <div className="split">
-            <button onClick={() => importBatch()}>
-              <Upload />
-              导入剧本
-            </button>
-            <button
-              title="更多操作"
-              onClick={(e) => {
-                e.stopPropagation()
-                setMenu(menu === 'add' ? '' : 'add')
-              }}
-            >
-              <MoreHorizontal />
-            </button>
-            {menu === 'add' && (
-              <div className="popover">
-                <button onClick={exportData}>
-                  <Download />
-                  导出 CSV
+          {remote ? (
+            <>
+              <button className="icon" title="刷新协作工作室" onClick={() => shared.refresh(true)}>
+                <RefreshCw />
+              </button>
+              {Object.values(shared.data?.rights ?? {}).some((r) => r.export) && (
+                <button className="btn" onClick={exportExcel}>
+                  <FileSpreadsheet />
+                  导出 Excel
                 </button>
-                <button onClick={create}>
-                  <Plus />
-                  新建项目
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                className="icon"
+                title="刷新并扫描剧本池"
+                onClick={() => importBatch(undefined, true)}
+              >
+                <RefreshCw />
+              </button>
+              <button className="icon" title="导出 Excel" onClick={exportExcel}>
+                <FileSpreadsheet />
+              </button>
+              <div className="split">
+                <button onClick={() => importBatch()}>
+                  <Upload />
+                  导入剧本
                 </button>
-                <button onClick={() => go('data')}>
-                  <Database />
-                  备份与恢复
+                <button
+                  title="更多操作"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setMenu(menu === 'add' ? '' : 'add')
+                  }}
+                >
+                  <MoreHorizontal />
                 </button>
+                {menu === 'add' && (
+                  <div className="popover">
+                    <button onClick={exportData}>
+                      <Download />
+                      导出 CSV
+                    </button>
+                    <button onClick={create}>
+                      <Plus />
+                      新建项目
+                    </button>
+                    <button onClick={() => go('data')}>
+                      <Database />
+                      备份与恢复
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            </>
+          )}
         </header>
         <div className="scroll" ref={scroll}>
           <div className="content">
+            {remote && (
+              <div className="scopeNote">
+                <ShieldCheck />
+                <b>{remote.name}</b>协作者 · 仅统计已授权的 {all.length} 个项目
+                <button className="lite" onClick={remote.back}>
+                  我的任务 <ArrowRight />
+                </button>
+              </div>
+            )}
             {example && (
               <div className="demo">
                 <span>
@@ -2626,6 +2907,8 @@ function App() {
             )}
             {query ? (
               listPage()
+            ) : page === 'rights' && !remote && !example ? (
+              <PermissionPage db={db} lan={lan} toast={toast} />
             ) : page === 'lan' ? (
               example ? (
                 <section className="card lanPad">
@@ -2647,7 +2930,7 @@ function App() {
           </div>
         </div>
       </main>
-      {editor && dialog(editor)}
+      {editor && (!remote || editorScope === scopeKey) && dialog(editor)}
       {busy && <div className="working">处理中…</div>}
       {note && (
         <div role="status" className="toast" onClick={() => notify('')}>

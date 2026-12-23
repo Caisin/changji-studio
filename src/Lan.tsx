@@ -13,7 +13,6 @@ import {
 import { SharedFiles, SharingSettings } from './Shares'
 import {
   Clapperboard,
-  LayoutDashboard,
   Plus,
   Network,
   Radio,
@@ -40,7 +39,9 @@ import {
 import { type DB, projectCode, groupName, stages, type Stage, empty } from './model'
 import { native } from './io'
 import './lan.css'
+import { RightsEditor, type Rights, rightsLabel, participant } from './ProjectRights'
 type Job = {
+  report?: boolean
   id: string
   title: string
   code: string
@@ -67,7 +68,7 @@ type Board = {
   }[]
   stats: { projects: number; episodes: number; tasks: number; completed: number }
 }
-export function useLan() {
+export function useLan(enabled = true) {
   const [status, set] = useState<Status>(),
     [error, fail] = useState('')
   async function refresh() {
@@ -80,7 +81,7 @@ export function useLan() {
     }
   }
   useEffect(() => {
-    if (!native) return
+    if (!native || !enabled) return
     refresh()
     const t = setInterval(refresh, 2000)
     return () => clearInterval(t)
@@ -970,11 +971,15 @@ function PeerPanel({
                     {t.end && ' 至 ' + t.end}
                   </small>
                   <div className="spacer" />
-                  <button className="lite" onClick={() => edit({ job: t, rev: board.rev })}>
-                    {t.done ? '已完成' : '回报进度'}
-                  </button>
+                  {t.report === false ? (
+                    <small>只读</small>
+                  ) : (
+                    <button className="lite" onClick={() => edit({ job: t, rev: board.rev })}>
+                      {t.done ? '已完成' : '回报进度'}
+                    </button>
+                  )}
                 </div>
-                {draft?.job.id === t.id ? (
+                {t.report !== false && draft?.job.id === t.id ? (
                   <>
                     <textarea
                       rows={3}
@@ -1025,6 +1030,7 @@ function PeerPanel({
   )
 }
 type InviteRow = {
+  rights?: Rights
   key: string
   kind: 'member' | 'link' | 'device'
   device: string
@@ -1032,8 +1038,44 @@ type InviteRow = {
   name: string
   expires: number
 }
-export function ProjectInvite({ pid, db, lan, toast }: PageProps & { pid: string }) {
-  const [opened, open] = useState(false),
+export function PermissionPage(props: PageProps) {
+  const projects = props.db.projects.filter((p) => !p.deletedAt && p.stage !== 'discard')
+  const [choice, select] = useState('')
+  const pid = projects.find((p) => p.id === choice)?.id || projects[0]?.id
+  return (
+    <div className="rightsPage">
+      <div className="heading">
+        <h1>成员权限</h1>
+        {pid && (
+          <select aria-label="权限项目" value={pid} onChange={(e) => select(e.target.value)}>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {projectCode(p.code)}　{p.title}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      <p className="intro">
+        选择项目并添加成员，再点成员旁的「设置权限」。成员的制作总览只统计获授权的项目。文件共享在局域网协作中单独设置。
+      </p>
+      {pid ? (
+        <ProjectInvite key={pid} pid={pid} {...props} always />
+      ) : (
+        <div className="card empty">请先创建项目，再分配成员权限。</div>
+      )}
+    </div>
+  )
+}
+export function ProjectInvite({
+  pid,
+  db,
+  lan,
+  toast,
+  always = false,
+}: PageProps & { pid: string; always?: boolean }) {
+  const [custom, configure] = useState('')
+  const [opened, open] = useState(always),
     [members, pick] = useState<string[]>([]),
     [rows, list] = useState<InviteRow[]>([]),
     [link, show] = useState(''),
@@ -1100,10 +1142,12 @@ export function ProjectInvite({ pid, db, lan, toast }: PageProps & { pid: string
         <b>项目成员</b>
         <small>仅分享这个项目</small>
         <div className="spacer" />
-        <button type="button" className="lite" onClick={() => open(!opened)}>
-          <UserRound />
-          {opened ? '收起邀请' : '邀请成员'}
-        </button>
+        {!always && (
+          <button type="button" className="lite" onClick={() => open(!opened)}>
+            <UserRound />
+            {opened ? '收起邀请' : '邀请成员'}
+          </button>
+        )}
       </div>
       {opened && (
         <>
@@ -1189,32 +1233,67 @@ export function ProjectInvite({ pid, db, lan, toast }: PageProps & { pid: string
             />
           )}
           {rows.map((r) => (
-            <div key={r.key} className="lanLine passRow">
-              <b>
-                {r.kind === 'member' ? memberLabel(r.member) : r.kind === 'device' ? r.name : '多人链接'}
-              </b>
-              <small>
-                {r.kind === 'member'
-                  ? connection(r.member)
-                  : r.kind === 'device'
-                    ? (r.member ? memberLabel(r.member) : '未关联成员') + ' · ' + fingerprint(r.device)
-                    : new Date(r.expires * 1000).toLocaleString() + ' 截止'}
-              </small>
-              <div className="spacer" />
-              <button
-                type="button"
-                disabled={busy}
-                className="lite"
-                onClick={() =>
-                  run(async () => {
-                    await command('revoke', { pid, key: r.key })
-                    if (r.kind === 'link') show('')
-                    toast(r.kind === 'link' ? '已停用链接，已加入成员保留' : '已移除此项授权')
-                  })
-                }
-              >
-                {r.kind === 'link' ? '停用链接' : r.kind === 'device' ? '移除设备' : '移除成员'}
-              </button>
+            <div key={r.key}>
+              <div className="lanLine passRow">
+                <b>
+                  {r.kind === 'member'
+                    ? memberLabel(r.member)
+                    : r.kind === 'device'
+                      ? r.name
+                      : '多人链接'}
+                </b>
+                <small>
+                  {r.kind === 'member'
+                    ? connection(r.member)
+                    : r.kind === 'device'
+                      ? (r.member ? memberLabel(r.member) : '未关联成员') + ' · ' + fingerprint(r.device)
+                      : new Date(r.expires * 1000).toLocaleString() + ' 截止'}
+                </small>
+                <div className="spacer" />
+                {r.kind !== 'link' && (
+                  <>
+                    <small>{rightsLabel(r.rights ?? participant)}</small>
+                    <button
+                      className="lite"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => configure(custom === r.key ? '' : r.key)}
+                    >
+                      设置权限
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="lite"
+                  onClick={() =>
+                    run(async () => {
+                      await command('revoke', { pid, key: r.key })
+                      if (r.kind === 'link') show('')
+                      toast(r.kind === 'link' ? '已停用链接，已加入成员保留' : '已移除此项授权')
+                    })
+                  }
+                >
+                  {r.kind === 'link' ? '停用链接' : r.kind === 'device' ? '移除设备' : '移除成员'}
+                </button>
+              </div>
+              {custom === r.key && r.kind !== 'link' && (
+                <RightsEditor
+                  key={r.member + JSON.stringify(r.rights)}
+                  name={r.member ? memberLabel(r.member) : r.name}
+                  rights={r.rights ?? participant}
+                  busy={busy}
+                  cancel={() => configure('')}
+                  save={(rights) =>
+                    run(async () => {
+                      await command('set_rights', { pid, key: r.key, member: r.member || '', rights })
+                      configure('')
+                      toast('项目权限已更新')
+                    })
+                  }
+                />
+              )}
             </div>
           ))}
         </>
@@ -1223,6 +1302,7 @@ export function ProjectInvite({ pid, db, lan, toast }: PageProps & { pid: string
   )
 }
 export function MemberHome({
+  workspaceNav,
   lan,
   toast,
   exit,
@@ -1233,6 +1313,7 @@ export function MemberHome({
   memberView,
   setMemberView,
 }: {
+  workspaceNav: ReactNode
   current: string
   select: (id: string) => void
   switcher: ReactNode
@@ -1327,21 +1408,7 @@ export function MemberHome({
         </div>
         {switcher}
         <nav>
-          <label>工作台</label>
-          <button
-            className={'nav ' + (!showFiles ? 'current' : '')}
-            onClick={() => setMemberView('projects')}
-          >
-            <LayoutDashboard />
-            协作项目
-          </button>
-          <button
-            className={'nav ' + (showFiles ? 'current' : '')}
-            onClick={() => setMemberView('files')}
-          >
-            <FolderOpen />
-            共享文件
-          </button>
+          {workspaceNav}
           <label>我加入的工作室</label>
           {hosts.map((h) => (
             <button

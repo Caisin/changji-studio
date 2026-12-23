@@ -1,3 +1,4 @@
+mod permissions;
 use super::*;
 use clipboard_rs::{Clipboard, ClipboardContext};
 use tauri::async_runtime::block_on;
@@ -44,6 +45,7 @@ pub struct Host {
 }
 pub struct Access {
     db: toasty::Db,
+    rules: rusqlite::Connection,
     passes: HashMap<String, Pass>,
     pub hosts: HashMap<String, Host>,
     pub pending: Option<String>,
@@ -106,6 +108,7 @@ impl Access {
             let hosts: Vec<Host> = Host::all().exec(&mut db).await?;
             Ok(Self {
                 db,
+                rules: permissions::open(&path)?,
                 passes: passes.into_iter().map(|p| (p.id.clone(), p)).collect(),
                 hosts: hosts.into_iter().map(|h| (h.id.clone(), h)).collect(),
                 pending: None,
@@ -220,7 +223,16 @@ impl Lan {
         let pid = text(v, "pid")?;
         let db = self.store.lock().unwrap().load()?.db;
         if op == "revoke" {
-            self.access.lock().unwrap().revoke(text(v, "key")?, pid)?;
+            let mut access = self.access.lock().unwrap();
+            access.revoke(text(v, "key")?, pid)?;
+            access.prune_rules(&self.config.lock().unwrap())?;
+            return Ok(Value::Null);
+        }
+        if op == "set_rights" {
+            project(&db, pid)?;
+            let access = self.access.lock().unwrap();
+            let cfg = self.config.lock().unwrap();
+            access.set_rights(&db, &cfg, pid, v)?;
             return Ok(Value::Null);
         }
         if op == "invites" {
@@ -232,8 +244,9 @@ impl Lan {
                 let mid=if p.member.is_empty(){grant.map(|c|c.member.as_str()).unwrap_or("")}else{&p.member};
                 let kind=if p.direct(){"member"}else if p.link(){"link"}else{"device"};
                 let name=grant.filter(|c|!c.alias.is_empty()).map(|c|&c.alias).unwrap_or(&p.name);
-                json!({"key":p.id,"kind":kind,"member":mid,"name":name,"device":p.device,"expires":p.expires})
-            }).collect();
+                let rights=access.rights(pid,&p.device,mid)?;
+                Ok(json!({"key":p.id,"kind":kind,"member":mid,"name":name,"device":p.device,"expires":p.expires,"rights":rights}))
+            }).collect::<Result<Vec<_>>>()?;
             rows.sort_by(|a, b| {
                 b["expires"]
                     .as_i64()
@@ -334,6 +347,7 @@ impl Lan {
             if p["stage"] == "discard" || !p["deletedAt"].is_null() {
                 continue;
             }
+            let rights = access.rights(pid, peer, default_member)?;
             episodes += p["episodes"].as_u64().unwrap_or(0);
             projects.push(
                 json!({"id":pid,"title":p["title"],"code":p["code"],"episodes":p["episodes"],
@@ -373,7 +387,7 @@ impl Lan {
                     (index, who.clone(), text(p, "title")?.to_owned()),
                 );
                 items.push(json!({"id":t["id"],"pid":pid,"title":p["title"],"code":p["code"],"step":t["step"],
-                    "day":t["day"],"end":t["end"],"notes":t["notes"],"done":t["done"],"helper":owner.is_none(),"name":who,"hours":t["hours"]}));
+                    "day":t["day"],"end":t["end"],"notes":t["notes"],"done":t["done"],"report":rights.report,"helper":owner.is_none(),"name":who,"hours":t["hours"]}));
             }
         }
         ensure!(!projects.is_empty(), "暂无已授权的项目，邀请可能已撤销");
@@ -387,6 +401,12 @@ impl Lan {
         let (pos, who, title) = positions
             .get(text(req, "task")?)
             .context("只能修改已加入项目中分给本人的任务")?;
+        ensure!(
+            access
+                .rights(text(&db["tasks"][*pos], "pid")?, peer, default_member)?
+                .report,
+            "管理员已关闭本人进度回报"
+        );
         ensure!(
             req["done"].is_boolean() && text(req, "notes")?.chars().count() <= 2000,
             "请检查进度和备注"

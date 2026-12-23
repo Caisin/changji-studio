@@ -250,6 +250,9 @@ impl Lan {
         if op == "join" {
             return ch.send(self.redeem(&peer, ip, &req)?);
         }
+        if matches!(op, "shared_view" | "shared_save" | "shared_export") {
+            return ch.send(self.shared(&peer, &req, epoch)?);
+        }
         if matches!(op, "tasks" | "report") {
             return ch.send(self.board(&peer, &req, epoch)?);
         }

@@ -101,7 +101,7 @@ export function Weekly({
   group: string
   day: string
   onDay: (s: string) => void
-  onMember: (m: Member) => void
+  onMember?: (m: Member) => void
   onEdit: (t: Task) => void
 }) {
   const week = monday(day)
@@ -122,7 +122,8 @@ export function Weekly({
         </button>
       </div>
       <p className="hint">
-        按每人预计工时均摊到日历日。仅统计执行中的任务，可为每位成员调整每周可用工时。展开查看任务及同期安排。
+        按每人预计工时均摊到日历日。仅统计执行中的任务。
+        {onMember ? '可为每位成员调整每周可用工时。' : '仅包含当前授权范围。'}展开查看任务及同期安排。
       </p>
       {roster(db, group).map((m) => {
         const w = workload(db, m, week)
@@ -157,9 +158,11 @@ export function Weekly({
                 {scopeLabel(t)} · {t.assignee === m.id ? '负责' : '协作'}
               </button>
             ))}
-            <button type="button" className="btn" onClick={() => onMember(m)}>
-              调整可用工时
-            </button>
+            {onMember && (
+              <button type="button" className="btn" onClick={() => onMember(m)}>
+                调整可用工时
+              </button>
+            )}
           </details>
         )
       })}

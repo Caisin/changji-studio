@@ -3,10 +3,11 @@ import { chromium } from 'playwright'
 import { preview } from 'vite'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import ExcelJS from 'exceljs'
 const server = await preview({ preview: { host: '127.0.0.1', port: 4192 } })
 const browser = await chromium.launch({ channel: 'chrome' })
 const p = await browser.newPage({ viewport: { width: 1230, height: 840 } })
-p.setDefaultTimeout(6500)
+p.setDefaultTimeout(11000)
 const errors = []
 p.on('pageerror', (e) => errors.push(e.message))
 fs.mkdirSync('.evidence', { recursive: true })
@@ -68,6 +69,46 @@ try {
       seen: [],
       logs: [],
     }
+    const rights = {
+      report: true,
+      team: true,
+      details: true,
+      edit: true,
+      assign: true,
+      deliver: true,
+      export: true,
+    }
+    const now = new Date()
+    const day = [
+      now.getFullYear(),
+      String(now.getMonth() + 1).padStart(2, '0'),
+      String(now.getDate()).padStart(2, '0'),
+    ].join('-')
+    const shared = (window.testShared = {
+      rev: 'v1',
+      rights: { remote: rights, second: Object.fromEntries(Object.keys(rights).map((k) => [k, false])) },
+      db: {
+        ...structuredClone(db),
+        groups: [...db.groups, { id: 'd0', name: '顾远', aliases: [] }],
+        projects: [
+          {
+            ...db.projects[0],
+            title: '烟雨长河',
+            id: 'remote',
+            code: 'AIGC321',
+            dir: 'd0',
+            episodes: 8,
+            stage: 'active',
+            start: day,
+            schedule: day,
+          },
+          { ...db.projects[0], title: '海岸日记', id: 'second', code: 'AIGC322', episodes: 12 },
+        ],
+        tasks: [
+          { id: 'r1', group: 'a0', day, pid: 'remote', notes: '搭建场景', assignee: 'm1', done: false },
+        ],
+      },
+    })
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback: () => 1,
@@ -81,6 +122,10 @@ try {
             ],
           }
         if (['workspace', 'network'].includes(cmd) && studio !== 'main') throw Error('工作室标识缺失')
+        if (cmd === 'workspace' && op === 'xlsx') {
+          window.sharedWorkbook = payload
+          return true
+        }
         if (cmd === 'workspace') return { db, root: '临时工作室', missing: [] }
         if (cmd !== 'network') return 1
         calls.push({ op, payload })
@@ -108,6 +153,23 @@ try {
           case 'add_members':
             roster = payload.members.map((member) => ({ key: member, kind: 'member', member }))
             return null
+          case 'set_rights':
+            roster.find((r) => r.key === payload.key).rights = payload.rights
+            return null
+          case 'shared_view':
+            return structuredClone(shared)
+          case 'shared_export':
+            return { ...shared, db: { ...shared.db, projects: [shared.db.projects[0]] } }
+          case 'shared_save':
+            if (payload.rev !== shared.rev || payload.pid !== 'remote') throw Error('无权更新')
+            Object.assign(shared.db.projects[0], payload.fields)
+            for (const t of payload.tasks)
+              Object.assign(
+                shared.db.tasks.find((x) => x.id === t.id),
+                t,
+              )
+            shared.rev += 'x'
+            return { ok: true }
           case 'invites':
             return roster
           case 'join':
@@ -315,6 +377,19 @@ try {
   assert.match(link, /^changji:\/\/join\//)
   await p.screenshot({ path: '.evidence/lan-invite.png' })
   await click('取消')
+  await click('成员权限')
+  await p.getByRole('button', { name: '设置权限' }).first().click()
+  await click('项目统筹')
+  await p.getByLabel('导出 Excel', { exact: true }).uncheck()
+  if (await p.locator('.toast').isVisible()) await p.locator('.toast').click()
+  await p.screenshot({ path: '.evidence/permissions.png' })
+  await click('保存权限')
+  await p.getByText('自定义', { exact: true }).waitFor()
+  const assigned = await p.evaluate(() => window.calls.find((c) => c.op === 'set_rights').payload)
+  assert.equal(assigned.rights.assign, true)
+  assert.equal(assigned.rights.export, false)
+  assert.equal(assigned.member, 'm1')
+  await p.locator('.nav').filter({ hasText: '剧本池' }).click()
   await p.evaluate((link) => (window.deviceStatus.pending = link), link)
   await click('确认加入')
   await p.locator('.memberStats').waitFor()
@@ -368,6 +443,8 @@ try {
   await click('共享文件')
   await p.locator('.studioSwitch .space').click()
   await p.locator('.studioPopover button').filter({ hasText: '海岸制作工作室' }).click()
+  await p.locator('.remoteApp .kpis').waitFor()
+  await click('协作项目')
   await p.locator('.memberStats').waitFor()
   assert.equal(await p.locator('.joinBox').count(), 0)
   await click('返回本机工作室')
@@ -379,6 +456,76 @@ try {
   await p.locator('.myStatus').filter({ hasText: '在线' }).waitFor()
   await click('协作项目')
   await p.locator('.memberStats').waitFor()
+  await click('制作总览')
+  await p.locator('.remoteApp .kpis').waitFor()
+  assert.deepEqual(await p.locator('.kpi b').allTextContents(), ['1', '1', '0', '0'])
+  assert.match(await p.locator('.scopeNote').innerText(), /2 个项目/)
+  assert.equal(await p.locator('.remoteApp').getByText('我的本机项目').count(), 0)
+  assert.equal(await p.locator('.remoteApp').getByText('成员权限').count(), 0)
+  await p.screenshot({ path: '.evidence/shared-dashboard.png' })
+  await click('导出 Excel')
+  await p.waitForFunction(() => !!window.sharedWorkbook)
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(Buffer.from(await p.evaluate(() => window.sharedWorkbook)))
+  const list = workbook.getWorksheet('项目清单')
+  assert.equal(list.rowCount, 2)
+  const cells = JSON.stringify(workbook.worksheets.map((sheet) => sheet.getSheetValues()))
+  assert.match(cells, /烟雨长河/)
+  assert.doesNotMatch(cells, /海岸日记|我的本机项目/)
+  console.log('Excel 工作簿回读通过，仅有一个已授权导出的项目')
+  await p.locator('.toast').click()
+  await p.locator('.remoteApp .nav').filter({ hasText: '剧本池' }).click()
+  await p.getByText('海岸日记', { exact: true }).click()
+  assert.equal(
+    await p
+      .getByRole('dialog')
+      .getByRole('button', { name: /删除|邀请|保存/ })
+      .count(),
+    0,
+  )
+  assert.equal(await p.getByLabel('剧目名称').isDisabled(), true)
+  await click('取消')
+  await click('导演制作')
+  await p.getByText('烟雨长河', { exact: true }).first().click()
+  await p.getByLabel('项目备注').fill('协作工作台修改')
+  await p.getByLabel('资产负责人').selectOption('m2')
+  await p.screenshot({ path: '.evidence/shared-edit.png' })
+  await click('保存')
+  await p.waitForFunction(() => window.testShared.db.projects[0].notes === '协作工作台修改')
+  assert.equal(await p.evaluate(() => window.testShared.db.tasks[0].assignee), 'm2')
+  await p.locator('.modal').waitFor({ state: 'hidden' })
+  await click('资产组')
+  await p.locator('.entry').first().click()
+  assert.equal(await p.getByRole('button', { name: '删除任务' }).count(), 0)
+  await click('取消')
+  await p.evaluate(() => {
+    window.testShared.rights.remote.assign = false
+    window.testShared.mine = ['r1']
+    window.testShared.rev += 'a'
+  })
+  await p.getByTitle('刷新协作工作室').click()
+  await p.waitForFunction(() => window.calls.filter((c) => c.op === 'shared_view').length >= 4)
+  await p.locator('.entry').first().click()
+  await p.getByRole('dialog', { name: '回报进度' }).waitFor()
+  await p.getByLabel('任务备注').fill('日历回报')
+  await click('同步进度')
+  await p.waitForFunction(() => window.testShared.db.tasks[0].notes === '日历回报')
+  await p.locator('.modal').waitFor({ state: 'hidden' })
+  await click('制作排期')
+  await p.locator('.entry').first().waitFor()
+  await p.getByPlaceholder('搜索剧名、编号、负责人').fill('我的本机项目')
+  await p.getByText('没有找到相关项目').waitFor()
+  await p.keyboard.press('Escape')
+  await p.evaluate(() => {
+    window.testShared.db.projects.pop()
+    delete window.testShared.rights.second
+    window.testShared.rev += 'y'
+  })
+  await p.getByTitle('刷新协作工作室').click()
+  await p.locator('.scopeNote').filter({ hasText: '1 个项目' }).waitFor()
+  await click('返回本机工作室')
+  await p.getByText('我的本机项目', { exact: true }).first().waitFor()
+  console.log('成员权限保存、授权总览、只读详情、编辑派单、日历、搜索、撤权后刷新和返回本机通过')
   assert.deepEqual(errors, [])
   console.log(
     '局域网界面通过：多人文件汇总、只读与指定读写、目录权限、在线离线名单、手动发现、搜索、设备切换、多人邀请、批量直接添加、个人统计、上线、备注授权与撤销、关联、互传、目录、复制粘贴、拖放、回报及窄屏',

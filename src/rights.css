@@ -1,0 +1,119 @@
+.rightsEditor {
+  background: #f7f7fd;
+  border: 1px solid #e1def7;
+  border-radius: 12px;
+  padding: 16px;
+  margin: 8px 0 14px;
+}
+.rightsEditor .lite[aria-pressed='true'] {
+  background: #e8e5ff;
+  color: var(--purple);
+}
+.rightsOptions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 14px;
+  margin: 16px 0;
+}
+.rightsOptions label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.rightsOptions input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--purple);
+  margin: 0;
+}
+.rightsSummary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 12px 0 16px;
+  font-size: 12px;
+}
+.rightsSummary span,
+.scopeNote {
+  color: #6650dc;
+  background: #eeecff;
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 12px;
+}
+.scopeNote {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 15px;
+  margin-bottom: 18px;
+}
+.scopeNote b {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 35%;
+}
+.rightsPage {
+  max-width: 980px;
+  margin: auto;
+}
+.rightsPage .projectInvite {
+  background: white;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+}
+.rightsPage .heading select {
+  min-width: 240px;
+  max-width: 54%;
+}
+.rightsPage .intro {
+  color: var(--dim);
+  margin: 10px 0 20px;
+  font-size: 13px;
+}
+.projectTasks {
+  margin: 12px 0 16px;
+  display: grid;
+  gap: 6px;
+}
+.projectTasks button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px;
+  background: #f6f7fc;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 13px;
+}
+.projectTasks button:hover {
+  background: #eeecff;
+}
+.projectTasks button span {
+  flex: 1;
+}
+.projectTasks button small {
+  color: var(--purple);
+}
+.remoteApp .modal input:disabled,
+.remoteApp .modal textarea:disabled,
+.remoteApp .modal select:disabled {
+  background: #f6f7fa;
+  color: #515870;
+  opacity: 1;
+}
+.remoteApp .scopeNote button {
+  margin-left: auto;
+}
+.remoteApp .cell {
+  cursor: default;
+}
+.remoteApp .bottom .nav {
+  flex-shrink: 0;
+}
