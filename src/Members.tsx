@@ -1,3 +1,4 @@
+import { Paged } from './Paged'
 import { useEffect, useRef, useState, useId } from 'react'
 import { ChevronDown, Check, Plus, Search, Users, Monitor, Pencil, Trash2 } from 'lucide-react'
 import { type DB, type Member, groupName } from './model'
@@ -167,9 +168,16 @@ export function Directory({
   const [filter, select] = useState('')
   const [state, setState] = useState('全部')
   const peers = status?.peers ?? []
+  const byMember = new Map<string, Peer[]>()
+  for (const p of peers) {
+    const id = p.grant?.member
+    if (!id) continue
+    if (!byMember.has(id)) byMember.set(id, [])
+    byMember.get(id)!.push(p)
+  }
   const people = db.members
     .map((m) => {
-      const linked = peers.filter((p) => p.grant?.member === m.id)
+      const linked = byMember.get(m.id) ?? []
       return { ...m, linked, online: linked.some((p) => p.ip) }
     })
     .sort((a, b) => Number(b.online) - Number(a.online))
@@ -236,50 +244,60 @@ export function Directory({
           <span>关联设备</span>
           <span>操作</span>
         </div>
-        {visible.map((m) => (
-          <div key={m.id} className="directoryRow">
-            <b>
-              <i>{Array.from(m.name)[0]}</i>
-              {m.name}
-            </b>
-            <span>{groupName(db, m.group)}</span>
-            <span className="memberPresence">
-              <i className={'lanDot ' + (m.online ? 'on' : '')} />
-              {m.online ? '在线' : '离线'}
-            </span>
-            <span>{m.linked.length ? m.linked.map(peerLabel).join('、') : '待关联'}</span>
-            <div>
-              {rights && (
-                <>
-                  <button
-                    className="link"
-                    onClick={() =>
-                      m.linked.length
-                        ? message?.((m.linked.find((p) => p.ip) ?? m.linked[0]).id)
-                        : bind(m.id)
-                    }
-                  >
-                    {m.linked.length ? '发消息' : '关联设备'}
-                  </button>
-                  <button className="link" onClick={() => rights(m.id)}>
-                    设置权限
-                  </button>
-                  {!!m.linked.length && (
-                    <button className="icon" title={'关联其他设备 ' + m.name} onClick={() => bind(m.id)}>
-                      <Monitor />
+        <Paged items={visible} scope={query + filter + state}>
+          {(m) => (
+            <div key={m.id} className="directoryRow">
+              <b>
+                <i>{Array.from(m.name)[0]}</i>
+                {m.name}
+              </b>
+              <span>{groupName(db, m.group)}</span>
+              <span className="memberPresence">
+                <i className={'lanDot ' + (m.online ? 'on' : '')} />
+                {m.online ? '在线' : '离线'}
+              </span>
+              <span>{m.linked.length ? m.linked.map(peerLabel).join('、') : '待关联'}</span>
+              <div>
+                {rights && (
+                  <>
+                    <button
+                      className="link"
+                      onClick={() =>
+                        m.linked.length
+                          ? message?.((m.linked.find((p) => p.ip) ?? m.linked[0]).id)
+                          : bind(m.id)
+                      }
+                    >
+                      {m.linked.length ? '发消息' : '关联设备'}
                     </button>
-                  )}
-                </>
-              )}
-              <button className="icon" title={'编辑成员 ' + m.name} onClick={() => modify(m)}>
-                <Pencil />
-              </button>
-              <button className="icon danger" title={'移除成员 ' + m.name} onClick={() => remove(m.id)}>
-                <Trash2 />
-              </button>
+                    <button className="link" onClick={() => rights(m.id)}>
+                      设置权限
+                    </button>
+                    {!!m.linked.length && (
+                      <button
+                        className="icon"
+                        title={'关联其他设备 ' + m.name}
+                        onClick={() => bind(m.id)}
+                      >
+                        <Monitor />
+                      </button>
+                    )}
+                  </>
+                )}
+                <button className="icon" title={'编辑成员 ' + m.name} onClick={() => modify(m)}>
+                  <Pencil />
+                </button>
+                <button
+                  className="icon danger"
+                  title={'移除成员 ' + m.name}
+                  onClick={() => remove(m.id)}
+                >
+                  <Trash2 />
+                </button>
+              </div>
             </div>
-          </div>
-        ))}
+          )}
+        </Paged>
         {!visible.length && (
           <div className="directoryBlank">
             <Users />
@@ -300,21 +318,23 @@ export function Directory({
             <Monitor />
             <b>未关联的设备 · {devices.length}</b>
           </div>
-          {devices.map((o) => (
-            <div className="directoryTools" key={o.id}>
-              <b>{o.name}</b>
-              <small>{o.detail}</small>
-              <div className="spacer" />
-              {message && (
-                <button className="link" onClick={() => message(o.id)}>
-                  发消息
+          <Paged items={devices} scope={query}>
+            {(o) => (
+              <div className="directoryTools" key={o.id}>
+                <b>{o.name}</b>
+                <small>{o.detail}</small>
+                <div className="spacer" />
+                {message && (
+                  <button className="link" onClick={() => message(o.id)}>
+                    发消息
+                  </button>
+                )}
+                <button className="lite" onClick={() => (groups.length ? add(o.id) : settings())}>
+                  {groups.length ? '添加为成员' : '创建分组'}
                 </button>
-              )}
-              <button className="lite" onClick={() => (groups.length ? add(o.id) : settings())}>
-                {groups.length ? '添加为成员' : '创建分组'}
-              </button>
-            </div>
-          ))}
+              </div>
+            )}
+          </Paged>
         </section>
       )}
     </div>
@@ -382,25 +402,27 @@ export function Nearby({
           <span>设备标识</span>
           <span>操作</span>
         </div>
-        {visible.map((p) => (
-          <div className="directoryRow" key={p.id}>
-            <b>
-              <i>{Array.from(peerLabel(p))[0]}</i>
-              {peerLabel(p)}
-            </b>
-            <span>{p.ip || '—'}</span>
-            <span className="memberPresence">
-              <i className={'lanDot ' + (p.ip ? 'on' : '')} />
-              {p.ip ? '在线' : '离线'}
-            </span>
-            <span>{fingerprint(p.id)}</span>
-            <div>
-              <button className="link" onClick={() => message(p.id)}>
-                发消息
-              </button>
+        <Paged items={visible} scope={query + filter}>
+          {(p) => (
+            <div className="directoryRow" key={p.id}>
+              <b>
+                <i>{Array.from(peerLabel(p))[0]}</i>
+                {peerLabel(p)}
+              </b>
+              <span>{p.ip || '—'}</span>
+              <span className="memberPresence">
+                <i className={'lanDot ' + (p.ip ? 'on' : '')} />
+                {p.ip ? '在线' : '离线'}
+              </span>
+              <span>{fingerprint(p.id)}</span>
+              <div>
+                <button className="link" onClick={() => message(p.id)}>
+                  发消息
+                </button>
+              </div>
             </div>
-          </div>
-        ))}
+          )}
+        </Paged>
         {!visible.length && (
           <div className="empty">
             {peers.length ? '没有匹配的成员' : '暂无设备，点击「刷新成员」发现局域网成员'}

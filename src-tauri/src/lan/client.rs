@@ -65,9 +65,12 @@ impl Lan {
     }
     fn hello(&self, ip: Ipv4Addr, expected: Option<&str>) -> Result<Value> {
         let mut ch = self.connect(ip, expected)?;
-        ch.send(json!({"op":"hello","sender":self.config.lock().unwrap().name}))?;
+        ch.send(json!({"op":"hello","chat":2,"sender":self.config.lock().unwrap().name}))?;
         let mut response = ch.recv()?;
         self.remember(ip, &ch.peer, text(&response, "name")?)?;
+        if let Some(s) = self.peers.lock().unwrap().get_mut(&ch.peer) {
+            s.modern = response["chat"] == 2;
+        }
         if response["tasks"] == true {
             self.access.lock().unwrap().remember_host(
                 &ch.peer,
@@ -442,6 +445,11 @@ pub async fn network(
             .map_err(|_| "工作室锁异常".to_owned())?;
         current.verify(&studio).map_err(msg)?;
         let net = current.network.as_ref().map_err(|e| e.clone())?;
+        if op.starts_with("chat_") {
+            let original = net.clone();
+            drop(current);
+            return original.action(&op, payload, paths).map_err(msg);
+        }
         net.action(&op, payload, paths).map_err(msg)
     })
     .await

@@ -3,6 +3,8 @@ import { invoke } from '@tauri-apps/api/core'
 export type Grant = { id: string; alias: string; member: string; inbox: boolean; access: number }
 export type Peer = { id: string; name?: string; ip?: string; grant?: Grant }
 export type Status = {
+  chatRevision?: number
+  notice?: { seq: number; room: string; priority: number }
   unread?: number
   queued?: number
   name: string

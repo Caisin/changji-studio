@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useMemo, useState, useEffect, useRef, lazy, Suspense } from 'react'
 import {
   MessagesSquare,
   Pin,
@@ -8,11 +8,9 @@ import {
   SquarePen,
   Folder,
   File,
-  Send,
+  BellRing,
   Download,
   ChevronLeft,
-  FilePlus,
-  FolderPlus,
   X,
   Search,
 } from 'lucide-react'
@@ -21,17 +19,26 @@ import type { DB } from './model'
 import { LayoutButtons, useTiles } from './Shares'
 import { scoped } from './studios'
 import './chat.css'
+import { ChatText } from './ChatText'
+import { Paged } from './Paged'
+const Composer = lazy(() => import('./ChatEditor'))
 
 type Room = {
   id: string
   title: string
   people: Record<string, string>
   last?: string
+  priority?: number
   unread: number
   time?: number
 }
 type Message = {
   id: string
+  mentions?: string[]
+  ding?: boolean
+  waiting?: boolean
+  relay?: string
+  confirmed?: number
   seq: number
   from: string
   text: string
@@ -80,7 +87,11 @@ export function Chat({
   )
   const [tab, selectTab] = useState('全部')
   useEffect(() => {
-    sessionStorage.setItem(scoped('chat-drafts'), JSON.stringify(drafts))
+    try {
+      sessionStorage.setItem(scoped('chat-drafts'), JSON.stringify(drafts))
+    } catch {
+      toast('草稿存储空间已满，离开页面前请先保存内容')
+    }
   }, [drafts])
   function togglePin(id: string) {
     const next = pinned.includes(id) ? pinned.filter((x) => x !== id) : [id, ...pinned]
@@ -88,28 +99,47 @@ export function Chat({
     localStorage.setItem(scoped('chat-pins'), JSON.stringify(next))
   }
   const me = status?.id || ''
-  const peers = (status?.peers ?? [])
-    .map((p) => ({
-      ...p,
-      label: db.members.find((m) => m.id === p.grant?.member)?.name || peerLabel(p),
-    }))
-    .sort((a, b) => Number(!!b.ip) - Number(!!a.ip))
+  const names = useMemo(() => new Map(db.members.map((m) => [m.id, m.name])), [db.members])
+  const peers = useMemo(
+    () =>
+      (status?.peers ?? [])
+        .map((p) => ({
+          ...p,
+          label: names.get(p.grant?.member ?? '') || peerLabel(p),
+        }))
+        .sort((a, b) => Number(!!b.ip) - Number(!!a.ip)),
+    [names, status?.peers],
+  )
+  const lookup = useMemo(() => new Map(peers.map((p) => [p.id, p])), [peers])
   const label = (id: string, r: Room) =>
-    id === me ? '我' : peers.find((p) => p.id === id)?.label || r.people[id] || '成员'
+    id === me ? '我' : lookup.get(id)?.label || r.people[id] || '成员'
+  const preview = (value: string) =>
+    value
+      .replace(/\[@([^\]]+)\]\(mention:[^)]+\)/g, '@$1')
+      .replace(/^[#>*]+\s*/gm, '')
+      .replace(/\*\*|~~|\x60{1,3}/g, '')
+      .replace(/^\|[\s:|-]+\|$/gm, '')
+      .replace(/\s+/g, ' ')
+      .slice(0, 110)
   const caption = (r: Room) => r.title || label(Object.keys(r.people).find((k) => k !== me) ?? '', r)
   const room = rooms.find((r) => r.id === initial)
-  const filteredRooms = rooms
-    .filter(
-      (r) =>
-        (tab === '全部' ||
-          (tab === '未读' ? r.unread > 0 : tab === '群聊' ? !!r.title : pinned.includes(r.id))) &&
-        [caption(r), r.last, ...Object.keys(r.people).map((k) => label(k, r))]
-          .join(' ')
-          .toLowerCase()
-          .includes(keyword.trim().toLowerCase()),
-    )
-    .sort((a, b) => Number(pinned.includes(b.id)) - Number(pinned.includes(a.id)))
-  const online = (r: Room) => peers.filter((p) => r.people[p.id] && p.ip).length
+  const filteredRooms = useMemo(
+    () =>
+      rooms
+        .filter(
+          (r) =>
+            (tab === '全部' ||
+              (tab === '未读' ? r.unread > 0 : tab === '群聊' ? !!r.title : pinned.includes(r.id))) &&
+            (!keyword ||
+              [caption(r), r.last, ...Object.keys(r.people).map((k) => label(k, r))]
+                .join(' ')
+                .toLowerCase()
+                .includes(keyword.trim().toLowerCase())),
+        )
+        .sort((a, b) => Number(pinned.includes(b.id)) - Number(pinned.includes(a.id))),
+    [rooms, tab, keyword, pinned, lookup, me],
+  )
+  const online = (r: Room) => Object.keys(r.people).filter((id) => lookup.get(id)?.ip).length
 
   useEffect(() => {
     let stop = false
@@ -122,12 +152,12 @@ export function Chat({
       }
     }
     read()
-    const id = window.setInterval(read, 2300)
+    const id = status?.chatRevision === undefined ? window.setInterval(read, 2300) : 0
     return () => {
       stop = true
       clearInterval(id)
     }
-  }, [revision, initial])
+  }, [revision, initial, status?.chatRevision])
   const update = () => {
     reload((i) => i + 1)
     void refresh()
@@ -192,35 +222,43 @@ export function Chat({
               </button>
             ))}
           </div>
-          {filteredRooms.map((r) => (
-            <button
-              key={r.id}
-              aria-pressed={r.id === initial}
-              onClick={() => {
-                onRoom(r.id)
-                update()
-              }}
-            >
-              <i className={r.title ? 'roomGroup' : ''}>
-                {r.title ? <UsersRound /> : Array.from(caption(r))[0]}
-                {!r.title && online(r) > 0 && <b className="roomDot" />}
-              </i>
-              <span>
-                <b>{caption(r)}</b>
-                <small>{drafts[r.id] ? '[草稿] ' + drafts[r.id] : r.last || '还没有消息'}</small>
-              </span>
-              <div className="roomMeta">
-                {r.time && <small>{stamp(r.time).slice(-5)}</small>}
-                {!!r.unread ? <em>{r.unread}</em> : pinned.includes(r.id) ? <Pin /> : null}
-              </div>
-            </button>
-          ))}
+          <Paged items={filteredRooms} scope={keyword + tab}>
+            {(r) => (
+              <button
+                key={r.id}
+                aria-pressed={r.id === initial}
+                onClick={() => {
+                  onRoom(r.id)
+                  update()
+                }}
+              >
+                <i className={r.title ? 'roomGroup' : ''}>
+                  {r.title ? <UsersRound /> : Array.from(caption(r))[0]}
+                  {!r.title && online(r) > 0 && <b className="roomDot" />}
+                </i>
+                <span>
+                  <b>{caption(r)}</b>
+                  <small>
+                    {!!r.priority && (
+                      <strong className="mentionHint">{r.priority === 2 ? '[钉] ' : '[@我] '}</strong>
+                    )}
+                    {drafts[r.id] ? '[草稿] ' + preview(drafts[r.id]) : preview(r.last || '还没有消息')}
+                  </small>
+                </span>
+                <div className="roomMeta">
+                  {r.time && <small>{stamp(r.time).slice(-5)}</small>}
+                  {!!r.unread ? <em>{r.unread}</em> : pinned.includes(r.id) ? <Pin /> : null}
+                </div>
+              </button>
+            )}
+          </Paged>
           {!filteredRooms.length && (
             <p>{keyword ? '没有匹配的会话' : '暂无' + (tab === '全部' ? '' : tab) + '会话'}</p>
           )}
         </div>
         {room ? (
           <Thread
+            version={status?.chatRevision}
             key={room.id}
             {...{ room, me, toast, label, update }}
             name={caption(room)}
@@ -267,11 +305,13 @@ export function Chat({
                 />
               </label>
               <div className="chatChoices">
-                {peers
-                  .filter((p) =>
+                <Paged
+                  items={peers.filter((p) =>
                     (p.label + peerLabel(p) + p.id).toLowerCase().includes(query.trim().toLowerCase()),
-                  )
-                  .map((p) => (
+                  )}
+                  scope={query}
+                >
+                  {(p) => (
                     <button
                       key={p.id}
                       disabled={busy}
@@ -294,7 +334,8 @@ export function Chat({
                       </span>
                       {choice.includes(p.id) ? '已选择' : p.ip ? '在线' : '离线'}
                     </button>
-                  ))}
+                  )}
+                </Paged>
                 {!peers.length && <p>暂无可用设备，请先刷新成员。</p>}
               </div>
             </div>
@@ -320,6 +361,7 @@ export function Chat({
 }
 
 function Thread({
+  version,
   room,
   name,
   me,
@@ -332,6 +374,7 @@ function Thread({
   pinned,
   togglePin,
 }: {
+  version?: number
   presence: string
   pinned: boolean
   togglePin: () => void
@@ -361,6 +404,7 @@ function Thread({
           room: room.id,
           query: query.trim(),
           files: panel === '文件',
+          waiting: panel === '待确认',
           hidden: true,
         })
           .then((data) => {
@@ -373,70 +417,105 @@ function Thread({
       stale = true
       clearTimeout(t)
     }
-  }, [panel, query, room.id, revision])
+  }, [panel, query, room.id, revision, version])
   const scroll = useRef<HTMLDivElement>(null)
   const bottom = useRef(true)
-  const last = useRef(0)
   const rid = room.id
-  async function older() {
-    try {
-      const history = await command<Message[]>('chat_history', { room: rid, before: rows[0].seq })
-      const el = scroll.current
-      const height = el?.scrollHeight || 0
-      show((old) => [...history, ...old])
-      hasMore(history.length === 100)
-      if (el)
-        requestAnimationFrame(() => {
-          el.scrollTop += el.scrollHeight - height
-        })
-    } catch (e) {
-      toast(String(e))
-    }
-  }
+  const [pages, move] = useState<number[]>([])
+  const before = pages.at(-1)
+  const [focused, focus] = useState(!document.hidden && document.hasFocus())
+  const [atBottom, atEnd] = useState(true)
   useEffect(() => {
-    let stop = false,
-      timer = 0
+    const sync = () => focus(!document.hidden && document.hasFocus())
+    window.addEventListener('focus', sync)
+    window.addEventListener('blur', sync)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('blur', sync)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [])
+  useEffect(() => {
+    let stop = false
     async function read() {
       try {
-        const next = await command<Message[]>('chat_history', { room: rid, hidden: document.hidden })
+        const next = await command<Message[]>('chat_history', {
+          room: rid,
+          before,
+          hidden: !!before || !focused || !atBottom,
+        })
         if (stop) return
-        if (!last.current) hasMore(next.length === 100)
-        const seq = next.at(-1)?.seq ?? 0
-        const changed = seq !== last.current
-        last.current = seq
-        show((old) => [...old.filter((m) => m.seq < (next[0]?.seq ?? 0)), ...next])
-        if (changed && bottom.current)
+        hasMore(next.length === 100)
+        show(next)
+        if (bottom.current)
           requestAnimationFrame(() => {
-            const e = scroll.current
-            if (e) e.scrollTop = e.scrollHeight
+            const el = scroll.current
+            if (el) el.scrollTop = el.scrollHeight
           })
       } catch (e) {
         if (!stop) toast(String(e))
       }
-      if (!stop) timer = window.setTimeout(read, 1700)
     }
     read()
+    const timer = version === undefined ? window.setInterval(read, 2400) : 0
     return () => {
       stop = true
-      clearTimeout(timer)
+      clearInterval(timer)
     }
-  }, [rid, revision])
-  async function send(op: string) {
-    if (busy || (op === 'chat_send' && !draft.trim())) return
+  }, [rid, revision, version, before, focused, atBottom])
+  function jump(next: number[]) {
+    bottom.current = true
+    atEnd(true)
+    move(next)
+  }
+  function sent() {
+    void command('chat_flush').catch((e) => toast(String(e)))
+    jump([])
+    reload((i) => i + 1)
+    update()
+  }
+  async function send(op: string, args: Record<string, unknown> = {}) {
+    if (busy) return false
     working(true)
     try {
-      const result = await command(op, { room: rid, text: draft.trim() })
-      if (!result) return
-      void command('chat_flush').catch((e) => toast(String(e)))
-      if (op === 'chat_send') change('')
-      bottom.current = true
-      reload((i) => i + 1)
-      update()
+      const result = await command(op, { room: rid, ...args })
+      if (!result) return false
+      sent()
+      return true
     } catch (e) {
       toast(String(e))
+      return false
     } finally {
       working(false)
     }
+  }
+  function message(m: Message) {
+    return (
+      <>
+        {m.ding && (
+          <div className="dingTag">
+            <BellRing /> 钉提醒
+            {me === m.from ? (
+              <span>
+                已确认 {m.confirmed ?? 0} / {m.mentions?.length || Object.keys(room.people).length - 1}
+              </span>
+            ) : m.waiting ? (
+              <button
+                className="link"
+                disabled={busy}
+                onClick={() => send('chat_confirm', { id: m.id })}
+              >
+                确认收到
+              </button>
+            ) : (
+              (!m.mentions?.length || m.mentions.includes(me)) && <span>已确认</span>
+            )}
+          </div>
+        )}
+        {m.file ? <Attachment m={m} own={me === m.from} toast={toast} /> : <ChatText text={m.text} />}
+      </>
+    )
   }
   return (
     <div className="thread">
@@ -444,6 +523,19 @@ function Thread({
         <b>{name}</b>
         <small>{presence}</small>
         <div className="spacer" />
+        {room.priority === 2 && (
+          <button
+            className="link"
+            title="查看待确认的钉"
+            onClick={() => {
+              find('')
+              setPanel('待确认')
+            }}
+          >
+            <BellRing />
+            待确认
+          </button>
+        )}
         <button className="icon" title={pinned ? '取消置顶' : '置顶会话'} onClick={togglePin}>
           {pinned ? <PinOff /> : <Pin />}
         </button>
@@ -475,7 +567,7 @@ function Thread({
       {panel && (
         <div className="historyPane">
           <div className="threadTop">
-            <b>{panel === '文件' ? '会话文件' : '聊天记录'}</b>
+            <b>{panel === '待确认' ? '待确认的钉' : panel === '文件' ? '会话文件' : '聊天记录'}</b>
             <button className="icon" title="关闭记录" onClick={() => setPanel('')}>
               <X />
             </button>
@@ -495,7 +587,7 @@ function Thread({
                 <small>
                   {label(m.from, room)} · {stamp(m.time)}
                 </small>
-                {m.file ? <Attachment m={m} own={me === m.from} toast={toast} /> : <p>{m.text}</p>}
+                {message(m)}
               </div>
             ))}
           </div>
@@ -516,10 +608,11 @@ function Thread({
         onScroll={(e) => {
           const s = e.currentTarget
           bottom.current = s.scrollHeight - s.scrollTop - s.clientHeight < 64
+          atEnd(bottom.current)
         }}
       >
         {more && (
-          <button className="link" onClick={older}>
+          <button className="link" onClick={() => jump([...pages, rows[0].seq])}>
             查看更早消息
           </button>
         )}
@@ -527,48 +620,46 @@ function Thread({
           <article key={m.id} className={m.from === me ? 'out' : ''}>
             <i className="avatarMessage">{Array.from(label(m.from, room))[0]}</i>
             <small>
-              {label(m.from, room)}　{stamp(m.time)}{' '}
+              {label(m.from, room)}　{stamp(m.time)} {m.relay && ' · 群成员同步'}
+              {m.mentions?.includes(me) && <b className="mentionHint"> · @我</b>}
               {m.from === me && (m.pending ? ' · 待送达 ' + m.pending : ' · 已送达')}
             </small>
-            {m.file ? <Attachment m={m} own={me === m.from} toast={toast} /> : <p>{m.text}</p>}
+            {message(m)}
           </article>
         ))}
+        {!!before && (
+          <div className="pageTools">
+            <button className="link" onClick={() => jump(pages.slice(0, -1))}>
+              更新的消息
+            </button>
+            <button className="link" onClick={() => jump([])}>
+              回到最新
+            </button>
+          </div>
+        )}
       </div>
-      <div className="compose">
-        <div>
-          <button disabled={busy} title="分享文件" onClick={() => send('chat_file')}>
-            <FilePlus />
-            文件
-          </button>
-          <button disabled={busy} title="分享目录" onClick={() => send('chat_folder')}>
-            <FolderPlus />
-            目录
-          </button>
-          <small>仅会话成员可读 · 打开时需发送方在线</small>
-        </div>
-        <textarea
-          aria-label="输入消息"
-          placeholder="输入消息，Shift + Enter 换行"
-          maxLength={4000}
-          value={draft}
-          disabled={busy}
-          onChange={(e) => change(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              send('chat_send')
-            }
-          }}
-        />
+      {!before && !atBottom && room.unread > 0 && (
         <button
-          className="btn primary"
-          disabled={busy || !draft.trim()}
-          onClick={() => send('chat_send')}
+          className="latestChat link"
+          onClick={() => {
+            const el = scroll.current
+            if (el) el.scrollTop = el.scrollHeight
+            atEnd(true)
+          }}
         >
-          <Send />
-          发送
+          {room.unread} 条新消息 ↓
         </button>
-      </div>
+      )}
+      <Suspense fallback={<p>正在准备编辑器…</p>}>
+        <Composer
+          room={rid}
+          people={Object.keys(room.people)
+            .filter((id) => id !== me)
+            .map((id) => ({ id, name: label(id, room) }))}
+          {...{ draft, change, busy, send, toast }}
+          refresh={sent}
+        />
+      </Suspense>
     </div>
   )
 }
@@ -645,7 +736,7 @@ function Attachment({ m, own, toast }: { m: Message; own: boolean; toast: Toast 
               </button>
             </div>
             <div className="body">
-              {rows.map((row) => item(row, path))}
+              <Paged items={rows}>{(row) => item(row, path)}</Paged>
               {!rows.length && <p>目录为空</p>}
             </div>
           </section>
@@ -660,20 +751,29 @@ export function ChatFiles({ status, toast }: { status: Status; toast: Toast }) {
   const [query, search] = useState('')
   const [tiles, setTiles] = useTiles()
   const [revision, refresh] = useState(0)
+  const [pages, move] = useState<number[]>([])
+  const before = pages.at(-1)
   useEffect(() => {
     let active = true
-    command<(Message & { title: string })[]>('chat_files')
-      .then((rows) => {
-        if (active) set(rows)
-      })
-      .catch((err) => toast(String(err)))
+    const timer = window.setTimeout(
+      () => {
+        command<(Message & { title: string })[]>('chat_files', { before, query: query.trim() })
+          .then((rows) => {
+            if (active) set(rows)
+          })
+          .catch((err) => toast(String(err)))
+      },
+      query ? 180 : 0,
+    )
     return () => {
       active = false
+      clearTimeout(timer)
     }
-  }, [revision])
-  const filtered = items.filter((m) =>
-    (m.title + ' ' + m.file?.name).toLowerCase().includes(query.trim().toLowerCase()),
-  )
+  }, [revision, query, before])
+  const needle = query.trim().toLowerCase()
+  const filtered = needle
+    ? items.filter((m) => (m.title + ' ' + m.file?.name).toLowerCase().includes(needle))
+    : items
   return (
     <div className="card lanPad">
       <div className="lanLine">
@@ -685,7 +785,10 @@ export function ChatFiles({ status, toast }: { status: Status; toast: Toast }) {
           aria-label="搜索会话文件"
           placeholder="搜索会话或文件名"
           value={query}
-          onChange={(e) => search(e.target.value)}
+          onChange={(e) => {
+            move([])
+            search(e.target.value)
+          }}
         />
         <button className="lite" onClick={() => refresh((i) => i + 1)}>
           刷新文件
@@ -703,7 +806,60 @@ export function ChatFiles({ status, toast }: { status: Status; toast: Toast }) {
           </div>
         ))}
       </div>
+      {(pages.length > 0 || items.length === 60) && (
+        <div className="pageTools">
+          <button className="link" disabled={!pages.length} onClick={() => move(pages.slice(0, -1))}>
+            上一页
+          </button>
+          <small>第 {pages.length + 1} 页</small>
+          <button
+            className="link"
+            disabled={items.length !== 60}
+            onClick={() => move([...pages, items[59].seq])}
+          >
+            下一页
+          </button>
+        </div>
+      )}
       {!filtered.length && <p>{query ? '未找到匹配项' : '还没有会话文件'}</p>}
     </div>
+  )
+}
+
+export function ChatNotice({
+  status,
+  current,
+  open,
+}: {
+  status?: Status
+  current: string
+  open: (id: string) => void
+}) {
+  const notice = status?.notice
+  const [dismissed, dismiss] = useState(0)
+  useEffect(() => {
+    if (!notice || notice.priority === 2) return
+    const timer = setTimeout(() => dismiss(notice.seq), 8500)
+    return () => clearTimeout(timer)
+  }, [notice?.seq, notice?.priority])
+  if (!notice || !status?.unread || dismissed === notice.seq || current === notice.room) return null
+  return (
+    <section role="status" className={'noticeChat ' + (notice.priority ? 'priority' : '')}>
+      <button
+        onClick={() => {
+          dismiss(notice.seq)
+          open(notice.room)
+        }}
+      >
+        <BellRing />
+        <span>
+          <b>{['收到新消息', '有人 @ 了你', '收到钉提醒'][notice.priority]}</b>
+          <small>{status.unread} 条未读 · 查看会话</small>
+        </span>
+      </button>
+      <button title="稍后处理" onClick={() => dismiss(notice.seq)}>
+        <X />
+      </button>
+    </section>
   )
 }

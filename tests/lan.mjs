@@ -974,7 +974,7 @@ try {
   await p.screenshot({ path: '.evidence/chat-files.png' })
   await p.locator('.nav').filter({ hasText: '消息' }).click()
   await p.getByLabel('输入消息').waitFor()
-  assert.equal(await p.getByLabel('输入消息').inputValue(), '下次继续')
+  assert.equal(await p.getByLabel('输入消息').innerText(), '下次继续')
   console.log('权限页发现并添加离线设备、名单私聊、群聊、文件和目录分享、直接打开与下载通过')
   assert.deepEqual(errors, [])
   console.log(

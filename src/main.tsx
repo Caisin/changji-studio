@@ -114,7 +114,7 @@ import './style.css'
 import { StudioMenu, MyStatus } from './StudioMenu'
 import { loadDirectory, scoped } from './studios'
 import { version } from '../package.json'
-import { Chat } from './Chat'
+import { Chat, ChatNotice } from './Chat'
 import { MessageCircle } from 'lucide-react'
 import { Directory, Nearby, MemberPicker, available as availableDevices } from './Members'
 import { DiscoverButton } from './Lan'
@@ -3142,6 +3142,16 @@ function App({
         </div>
       </main>
       {editor && (!remote || editorScope === scopeKey) && dialog(editor)}
+      {native && !example && !editor && (
+        <ChatNotice
+          status={lan.status}
+          current={page === 'chat' ? chatId : ''}
+          open={(id) => {
+            setChat(id)
+            go('chat')
+          }}
+        />
+      )}
       {busy && <div className="working">处理中…</div>}
       {note && (
         <div role="status" className="toast" onClick={() => notify('')}>

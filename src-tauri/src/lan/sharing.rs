@@ -169,6 +169,9 @@ impl Lan {
         let _guard = self.file_lock.lock().unwrap();
         let root = files::base(&self.home, files::SHARE)?;
         let data = files::list(&root)?;
+        if op == "my_shares" && v["summary"] == true {
+            return Ok(summary(data, v));
+        }
         if op == "share_rule" {
             let name = text(v, "name")?;
             let rule: Option<Rule> =
@@ -264,4 +267,38 @@ pub(super) fn exact_entry(root: &cap_std::fs::Dir, top: &str) -> Result<()> {
         }
     }
     bail!("共享项目不可用，请刷新")
+}
+
+// Called after ACL filtering, so neither totals nor searches leak inaccessible names.
+pub(super) fn summary(mut data: Value, req: &Value) -> Value {
+    if req["summary"] != true {
+        return data;
+    }
+    let query = req["query"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    let Some(rows) = data["rows"].as_array_mut() else {
+        return data;
+    };
+    if !query.is_empty() {
+        rows.retain(|r| {
+            r["name"]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains(&query))
+        });
+    }
+    let total = rows.len();
+    rows.sort_unstable_by(|a, b| {
+        b["folder"]
+            .as_bool()
+            .cmp(&a["folder"].as_bool())
+            .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
+    });
+    let offset = (req["offset"].as_u64().unwrap_or(0).min(total as u64)) as usize;
+    rows.drain(..offset);
+    rows.truncate(48);
+    data["total"] = json!(total);
+    data
 }

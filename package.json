@@ -1,6 +1,6 @@
 {
   "name": "changji-studio",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,17 +9,25 @@
     "tauri": "node scripts/desktop.mjs",
     "test": "tsx --test tests/*.test.ts",
     "package": "node scripts/desktop.mjs build --target aarch64-apple-darwin --bundles app",
-    "test:ui": "npm run build && node tests/workflow.mjs && node tests/members.mjs && node tests/operations.mjs && node tests/lan.mjs"
+    "test:ui": "npm run build && node tests/workflow.mjs && node tests/members.mjs && node tests/operations.mjs && node tests/lan.mjs && node tests/chat.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
+    "@tiptap/core": "^3.35.3",
+    "@tiptap/extension-table": "^3.35.3",
+    "@tiptap/markdown": "^3.35.3",
+    "@tiptap/pm": "^3.35.3",
+    "@tiptap/react": "^3.35.3",
+    "@tiptap/starter-kit": "^3.35.3",
     "exceljs": "^4.4.0",
     "lucide-react": "^0.545.0",
+    "markdown-it": "^14.4.0",
     "react": "^19",
     "react-dom": "^19"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
+    "@types/markdown-it": "^14.2.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "playwright": "^1.56",

@@ -7,12 +7,25 @@ const MAX_JSON: usize = 8 * 1024 * 1024;
 pub struct Identity {
     pub id: String,
     private: Vec<u8>,
+    public: [u8; 32],
 }
 
 fn identity(key: &[u8]) -> String {
     format!("{:x}", Sha256::digest(key))
 }
 impl Identity {
+    pub(super) fn sign_chat(&self, bytes: &[u8]) -> Result<([u8; 32], [u8; 64])> {
+        use xeddsa::Sign;
+        let key = xeddsa::xed25519::PrivateKey(self.private.as_slice().try_into()?);
+        Ok((self.public, key.sign(bytes, rand::rng())))
+    }
+    pub(super) fn verify_chat(public: [u8; 32], bytes: &[u8], sig: &[u8; 64]) -> Result<String> {
+        use xeddsa::Verify;
+        xeddsa::xed25519::PublicKey(public)
+            .verify(bytes, sig)
+            .map_err(|_| anyhow!("未通过原始发送设备签名校验"))?;
+        Ok(identity(&public))
+    }
     pub fn load(home: &Path) -> Result<Self> {
         let path = home.join("lan-device.key");
         if !path.try_exists()? {
@@ -28,6 +41,7 @@ impl Identity {
         Ok(Self {
             id: identity(&bytes[32..]),
             private: bytes[..32].to_vec(),
+            public: bytes[32..].try_into()?,
         })
     }
 }

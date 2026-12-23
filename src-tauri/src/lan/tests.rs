@@ -1036,33 +1036,33 @@ fn offline_directory_links_only_known_devices_and_preserves_access() -> Result<(
     Ok(())
 }
 
+fn chat_route(client: &Arc<Lan>, server: &Arc<Lan>) -> Result<()> {
+    client.remember(Ipv4Addr::LOCALHOST, &server.key.id, "同事")?;
+    server.remember(Ipv4Addr::LOCALHOST, &client.key.id, "同事")?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    client
+        .test_port
+        .store(listener.local_addr()?.port() as usize, SeqCst);
+    listener.set_nonblocking(true)?;
+    let host = Arc::downgrade(server);
+    thread::spawn(move || {
+        while let Some(server) = host.upgrade() {
+            if let Ok((stream, _)) = listener.accept() {
+                if let Ok(mut ch) = Channel::start(stream, &server.key, false) {
+                    if let Err(e) = server.serve(&mut ch, Ipv4Addr::LOCALHOST, 0) {
+                        let _ = ch.send(json!({"error":e.to_string()}));
+                    }
+                }
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    });
+    Ok(())
+}
 #[test]
 fn chat_direct_group_queue_and_scoped_files() -> Result<()> {
     // Each client has its own SQLite database and a unique device identity.
-    fn route(client: &Arc<Lan>, server: &Arc<Lan>) -> Result<()> {
-        client.remember(Ipv4Addr::LOCALHOST, &server.key.id, "同事")?;
-        server.remember(Ipv4Addr::LOCALHOST, &client.key.id, "同事")?;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        client
-            .test_port
-            .store(listener.local_addr()?.port() as usize, SeqCst);
-        listener.set_nonblocking(true)?;
-        let host = Arc::downgrade(server);
-        thread::spawn(move || {
-            while let Some(server) = host.upgrade() {
-                if let Ok((stream, _)) = listener.accept() {
-                    if let Ok(mut ch) = Channel::start(stream, &server.key, false) {
-                        if let Err(e) = server.serve(&mut ch, Ipv4Addr::LOCALHOST, 0) {
-                            let _ = ch.send(json!({"error":e.to_string()}));
-                        }
-                    }
-                } else {
-                    thread::sleep(Duration::from_millis(5));
-                }
-            }
-        });
-        Ok(())
-    }
     let dirs = [
         tempfile::tempdir()?,
         tempfile::tempdir()?,
@@ -1071,9 +1071,9 @@ fn chat_direct_group_queue_and_scoped_files() -> Result<()> {
     let a = node(dirs[0].path())?;
     let b = node(dirs[1].path())?;
     let c = node(dirs[2].path())?;
-    route(&a, &b)?;
-    route(&b, &a)?;
-    route(&c, &a)?;
+    chat_route(&a, &b)?;
+    chat_route(&b, &a)?;
+    chat_route(&c, &a)?;
     let dm = a.action("chat_create", json!({"ids":[b.key.id],"title":""}), vec![])?;
     let send = |net: &Arc<Lan>, rid: &Value, body: &str| {
         net.action("chat_send", json!({"room":rid,"text":body}), vec![])
@@ -1152,8 +1152,8 @@ fn chat_direct_group_queue_and_scoped_files() -> Result<()> {
     a.config.lock().unwrap().online = false;
     b.peers.lock().unwrap().remove(&a.key.id);
     c.peers.lock().unwrap().remove(&a.key.id);
-    route(&b, &c)?;
-    route(&c, &b)?;
+    chat_route(&b, &c)?;
+    chat_route(&c, &b)?;
     let mut forged = b.action("chat_rooms", json!({}), vec![])?[0].clone();
     forged["title"] = json!("修改过的群名");
     assert!(c
@@ -1172,12 +1172,12 @@ fn chat_direct_group_queue_and_scoped_files() -> Result<()> {
     assert_eq!(history(&a, &group)?.as_array().unwrap().len(), 1);
     a.config.lock().unwrap().online = true;
     a.peers.lock().unwrap().remove(&b.key.id);
-    route(&a, &c)?;
+    chat_route(&a, &c)?;
     flush(&a)?;
     assert_eq!(a.chat_counts().1, 0);
-    assert_eq!(history(&c, &group)?[2]["text"], "创建了群聊");
-    route(&b, &a)?;
-    route(&c, &a)?;
+    assert_eq!(history(&c, &group)?[0]["text"], "创建了群聊");
+    chat_route(&b, &a)?;
+    chat_route(&c, &a)?;
     flush(&b)?;
     flush(&c)?;
     flush(&b)?;
@@ -1193,5 +1193,323 @@ fn chat_direct_group_queue_and_scoped_files() -> Result<()> {
         .is_some_and(|rows| rows.len() == 2));
     let reopened = node(dirs[0].path())?;
     assert_eq!(history(&reopened, &dm)?[0]["text"], "离线存稿");
+    Ok(())
+}
+
+#[test]
+fn offline_author_relay_signed_ding_reopen_and_receipt() -> Result<()> {
+    let dirs = [
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    ];
+    let a = node(dirs[0].path())?;
+    let b = node(dirs[1].path())?;
+    let c = node(dirs[2].path())?;
+    let outsider = node(dirs[3].path())?;
+    for net in [&a, &b, &c, &outsider] {
+        net.config.lock().unwrap().online = true;
+    }
+    let link = |x: &Arc<Lan>, y: &Arc<Lan>| -> Result<()> {
+        chat_route(x, y)?;
+        x.beacon(Ipv4Addr::LOCALHOST, y.announcement(false)?.as_bytes())?;
+        Ok(())
+    };
+    link(&a, &b)?;
+    link(&c, &a)?;
+    let room = a.action(
+        "chat_create",
+        json!({"ids":[b.key.id,c.key.id],"title":"离线补同步"}),
+        vec![],
+    )?;
+    a.peers.lock().unwrap().remove(&c.key.id);
+    let id = a.action(
+        "chat_send",
+        json!({"room":room,"text":"**今日交付** @后期","mentions":[c.key.id],"ding":true}),
+        vec![],
+    )?;
+    let path = dirs[0].path().join("镜头.md");
+    fs::write(&path, "样例")?;
+    a.action("chat_file", json!({"room":room}), vec![path])?;
+    let dm = a.action("chat_create", json!({"ids":[b.key.id],"title":""}), vec![])?;
+    a.action("chat_send", json!({"room":dm,"text":"仅乙可见"}), vec![])?;
+    a.flush_chat()?;
+    assert_eq!(b.chat_counts().0, 4);
+    assert_eq!(b.chat_notice()["priority"], 0);
+    a.config.lock().unwrap().online = false;
+    b.peers.lock().unwrap().remove(&a.key.id);
+    let signed = b.load_message(id.as_str().unwrap())?;
+    let mut edited = signed.clone();
+    edited["body"] = json!("篡改文本");
+    link(&b, &c)?;
+    assert!(c
+        .receive_chat(&b.key.id, &json!({"op":"chat_batch","items":[edited]}))
+        .is_err());
+    outsider.remember(Ipv4Addr::LOCALHOST, &b.key.id, "同事")?;
+    assert!(outsider
+        .receive_chat(&b.key.id, &json!({"op":"chat_batch","items":[signed]}))
+        .is_err());
+    assert_eq!(c.chat_counts().0, 0);
+    // Recover from disk at B with A absent. No messages from B are required to start a sync.
+    let forward = node(dirs[1].path())?;
+    forward.config.lock().unwrap().online = true;
+    link(&forward, &c)?;
+    assert!(forward.has_chat_work());
+    forward.flush_chat()?;
+    assert_eq!(c.chat_counts().0, 3);
+    assert_eq!(c.chat_notice()["priority"], 2);
+    assert_eq!(
+        c.action("chat_rooms", json!({}), vec![])?
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let read = |hidden| c.action("chat_history", json!({"room":room,"hidden":hidden}), vec![]);
+    let rows = read(true)?;
+    assert_eq!(rows[1]["from"], a.key.id);
+    assert_eq!(rows[1]["relay"], b.key.id);
+    assert_eq!(rows[1]["time"], signed["proof"]["time"]);
+    assert_eq!(rows[1]["mentions"], json!([c.key.id]));
+    assert_eq!(rows[1]["waiting"], true);
+    assert_eq!(rows[2]["file"]["name"], "镜头.md");
+    assert_eq!(c.chat_counts().0, 3);
+    forward
+        .chat
+        .lock()
+        .unwrap()
+        .execute("UPDATE cursors SET seen=0", [])?;
+    forward.flush_chat()?;
+    assert_eq!(c.chat_counts().0, 3);
+    read(false)?;
+    assert_eq!(c.chat_counts().0, 0);
+    assert_eq!(c.action("chat_rooms", json!({}), vec![])?[0]["priority"], 2);
+    c.action("chat_confirm", json!({"id":id}), vec![])?;
+    assert_eq!(read(true)?[1]["waiting"], false);
+    a.config.lock().unwrap().online = true;
+    a.peers.lock().unwrap().remove(&b.key.id);
+    c.peers.lock().unwrap().clear();
+    link(&a, &c)?;
+    link(&c, &a)?;
+    a.flush_chat()?;
+    c.flush_chat()?;
+    assert_eq!(read(true)?.as_array().unwrap().len(), 3);
+    assert_eq!(c.chat_counts().0, 0);
+    assert_eq!(
+        a.action("chat_history", json!({"room":room}), vec![])?[1]["confirmed"],
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn paste_files_and_virtual_chunks_are_isolated() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let a = node(home.path())?;
+    let peer = "b".repeat(64);
+    a.remember(Ipv4Addr::LOCALHOST, &peer, "乙")?;
+    let room = a.action("chat_create", json!({"ids":[peer],"title":""}), vec![])?;
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("资料");
+    fs::create_dir(&folder)?;
+    let path = folder.join("文档.md");
+    fs::write(&path, "正文")?;
+    assert_eq!(
+        a.action("chat_paste", json!({"room":room}), vec![path, folder])?["count"],
+        2
+    );
+    let token = a.action(
+        "chat_upload_begin",
+        json!({"room":room,"name":"粘贴.png","size":4}),
+        vec![],
+    )?;
+    let args = json!({"room":room,"token":token,"offset":0,"data":"YWJjZA=="});
+    assert!(a
+        .action("chat_upload_finish", args.clone(), vec![])
+        .is_err());
+    a.action("chat_upload_chunk", args.clone(), vec![])?;
+    assert!(a.action("chat_upload_chunk", args.clone(), vec![]).is_err());
+    a.action("chat_upload_finish", args, vec![])?;
+    assert_eq!(
+        fs::read(
+            home.path()
+                .join("会话共享")
+                .join(token.as_str().unwrap())
+                .join("粘贴.png")
+        )?,
+        b"abcd"
+    );
+    assert_eq!(
+        a.action("chat_files", json!({}), vec![])?
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(a
+        .action(
+            "chat_upload_begin",
+            json!({"room":room,"name":"../坏文件","size":0}),
+            vec![]
+        )
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn chat_large_history_and_queue_are_paged() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let a = node(home.path())?;
+    a.config.lock().unwrap().online = true;
+    let peer = "b".repeat(64);
+    a.remember(Ipv4Addr::LOCALHOST, &peer, "乙")?;
+    let room = a.action("chat_create", json!({"ids":[peer],"title":""}), vec![])?;
+    {
+        let db = a.chat.lock().unwrap();
+        db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+         INSERT INTO messages(id,room,sender,body,card,created) SELECT i,?1,?2,'第'||i||'条消息',CASE WHEN i%5=0 THEN json_object('name','文件'||i,'folder',0,'size',100) ELSE 'null' END,i FROM n",rusqlite::params![room.as_str().unwrap(),a.key.id])?;
+        db.execute("INSERT INTO pending SELECT id,? FROM messages", [&peer])?;
+    }
+    for i in 0..250 {
+        a.remember(Ipv4Addr::LOCALHOST, &format!("{i:064x}"), "组员")?;
+    }
+    let start = Instant::now();
+    let page = a.action("chat_history", json!({"room":room}), vec![])?;
+    assert_eq!(page.as_array().unwrap().len(), 100);
+    let prev = a.action(
+        "chat_history",
+        json!({"room":room,"before":page[0]["seq"]}),
+        vec![],
+    )?;
+    assert_eq!(prev[99]["seq"], 99900);
+    let files = a.action("chat_files", json!({}), vec![])?;
+    assert_eq!(files.as_array().unwrap().len(), 60);
+    let files2 = a.action("chat_files", json!({"before":files[59]["seq"]}), vec![])?;
+    assert_eq!(files2[0]["id"], "99700");
+    assert_eq!(
+        a.action("chat_files", json!({"query":"文件135"}), vec![])?[0]["file"]["name"],
+        "文件13595"
+    );
+    assert_eq!(a.status()["peers"].as_array().unwrap().len(), 251);
+    assert_eq!(a.chat_counts().1, 100000);
+    eprintln!(
+        "100k history / 20k files / 100k queue / 251 peers: {:?} for page reads, search and status",
+        start.elapsed()
+    );
+    assert!(start.elapsed() < Duration::from_secs(10));
+    Ok(())
+}
+
+#[test]
+fn chat_batch_cursors_resume_after_multiple_rounds() -> Result<()> {
+    let dirs = [
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    ];
+    let a = node(dirs[0].path())?;
+    let b = node(dirs[1].path())?;
+    let c = node(dirs[2].path())?;
+    let d = node(dirs[3].path())?;
+    for net in [&a, &b, &c, &d] {
+        net.config.lock().unwrap().online = true;
+    }
+    let link = |x: &Arc<Lan>, y: &Arc<Lan>| -> Result<()> {
+        x.peers.lock().unwrap().clear();
+        chat_route(x, y)?;
+        x.beacon(Ipv4Addr::LOCALHOST, y.announcement(false)?.as_bytes())?;
+        Ok(())
+    };
+    link(&a, &b)?;
+    for net in [&c, &d] {
+        a.remember(Ipv4Addr::LOCALHOST, &net.key.id, "成员")?;
+    }
+    let room = a.action(
+        "chat_create",
+        json!({"ids":[b.key.id,c.key.id,d.key.id],"title":"批量补同步"}),
+        vec![],
+    )?;
+    for net in [&c, &d] {
+        a.peers.lock().unwrap().remove(&net.key.id);
+    }
+    for i in 1..=64 {
+        a.action(
+            "chat_send",
+            json!({"room":room,"text":format!("第{i}条")}),
+            vec![],
+        )?;
+    }
+    for _ in 0..3 {
+        a.flush_chat()?;
+    }
+    assert_eq!(b.chat_counts().0, 65);
+    a.config.lock().unwrap().online = false;
+    link(&b, &c)?;
+    b.flush_chat()?;
+    assert_eq!(c.chat_counts().0, 32);
+    let resumed = node(dirs[1].path())?;
+    resumed.config.lock().unwrap().online = true;
+    link(&resumed, &c)?;
+    resumed.flush_chat()?;
+    resumed.flush_chat()?;
+    assert_eq!(c.chat_counts().0, 65);
+    resumed.config.lock().unwrap().online = false;
+    b.config.lock().unwrap().online = false;
+    link(&c, &d)?;
+    for _ in 0..4 {
+        c.flush_chat()?;
+    }
+    assert_eq!(d.chat_counts().0, 65);
+    let all = d.action("chat_history", json!({"room":room}), vec![])?;
+    for i in 1..=64 {
+        assert_eq!(all[i]["text"], format!("第{i}条"));
+        assert_eq!(all[i]["from"], a.key.id);
+        assert_eq!(all[i]["relay"], c.key.id);
+    }
+    assert!(a.hub.outbound.load(SeqCst) == 0 && c.hub.outbound.load(SeqCst) == 0);
+    Ok(())
+}
+
+#[test]
+fn summary_paginates_and_filters_after_permission_check() {
+    let rows = (0..10000)
+        .map(|i| json!({"name":format!("分镜{i:04}.png"),"folder":false}))
+        .collect::<Vec<_>>();
+    let data = json!({"access":1,"rows":rows});
+    let page = sharing::summary(data.clone(), &json!({"summary":true,"offset":48}));
+    assert_eq!(page["rows"].as_array().unwrap().len(), 48);
+    assert_eq!(page["rows"][0]["name"], "分镜0048.png");
+    assert_eq!(page["total"], 10000);
+    let hit = sharing::summary(data, &json!({"summary":true,"query":"9999"}));
+    assert_eq!(hit["total"], 1);
+    assert_eq!(hit["rows"][0]["name"], "分镜9999.png");
+}
+
+// Optional offline fixture for a separately identified WebKit smoke build.
+// Exclusive directory creation protects any existing workspace.
+#[test]
+#[ignore = "manual offline native chat fixture"]
+fn offline_chat_fixture() -> Result<()> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/chat-fixture");
+    fs::create_dir(&dir)?;
+    let local = node(&dir)?;
+    ensure!(!local.online());
+    let other = tempfile::tempdir()?;
+    let source = node(other.path())?;
+    source.config.lock().unwrap().name = "林清".into();
+    source.remember(Ipv4Addr::LOCALHOST, &local.key.id, "验收设备")?;
+    source.remember(Ipv4Addr::LOCALHOST, &"1".repeat(64), "夏雨")?;
+    local.remember(Ipv4Addr::LOCALHOST, &source.key.id, "林清")?;
+    let room = source.action(
+        "chat_create",
+        json!({"ids":[local.key.id,"1".repeat(64)],"title":"离线验收组"}),
+        vec![],
+    )?;
+    let id=source.action("chat_send",json!({"room":room,"text":"## 第二集 · 分镜\n\n请确认 **镜头调整**。\n\n|场景|进展|\n|---|---|\n|客厅|完成|","mentions":[local.key.id],"ding":true}),vec![])?;
+    let item = source.load_message(id.as_str().unwrap())?;
+    local.receive_chat(&source.key.id, &json!({"op":"chat","message":item}))?;
+    ensure!(local.chat_counts().0 == 1 && !local.online());
     Ok(())
 }

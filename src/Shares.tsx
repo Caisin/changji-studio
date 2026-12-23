@@ -1,3 +1,4 @@
+import { Paged } from './Paged'
 import { useEffect, useState } from 'react'
 import {
   List,
@@ -17,7 +18,7 @@ import { command, type Peer, type Entry, type Share, peerLabel, size } from './l
 type Props = { db: DB; peers: Peer[]; toast: (s: string) => void }
 type Rule = { access: number; members: Record<string, number> }
 type Local = { rows: Entry[]; rules: Record<string, Rule> }
-type Result = { rows: Entry[]; access: number; error?: string }
+type Result = { total?: number; rows: Entry[]; access: number; error?: string }
 const labels = ['不开放', '只读', '读写']
 const order = (a: Entry, b: Entry) =>
   Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name, 'zh-CN')
@@ -75,6 +76,14 @@ export function SharedFiles({
     [revision, bump] = useState(0),
     [loading, load] = useState(true),
     [busy, work] = useState(false)
+  const [offsets, offset] = useState<Record<string, number>>({})
+  const names = new Map(db.members.map((m) => [m.id, m.name]))
+  const peerNames = new Map(
+    peers.map((p) => [
+      p.id,
+      [names.get(p.grant?.member ?? '') ?? '', peerLabel(p)].join(' ').toLowerCase(),
+    ]),
+  )
   const ids = peers
     .filter((p) => p.ip)
     .map((p) => p.id)
@@ -89,22 +98,31 @@ export function SharedFiles({
       const run = async () => {
         while (queue.length && !stop) {
           const id = queue.shift()!
+          const q = query.trim().toLowerCase()
+          const owner = id === localId ? '我的共享' : (peerNames.get(id) ?? '')
+          const request = { summary: true, offset: offsets[id] ?? 0, query: owner.includes(q) ? '' : q }
           let result: Result
           try {
             if (id === localId) {
-              const v = await command<Local>('my_shares')
-              result = { rows: v.rows, access: 2 }
+              const v = await command<Result>('my_shares', request)
+              result = { rows: v.rows, total: v.total, access: 2 }
             } else {
               const info = await command<Share>('hello', { id })
               if (stop) return
               result = info.access
                 ? {
                     access: info.access,
-                    ...(await command<{ rows: Entry[] }>('list', { id, path: [] })),
+                    ...(await command<{ rows: Entry[] }>('list', { id, path: [], ...request })),
                   }
                 : { access: 0, rows: [] }
             }
-            result.rows.sort(order)
+            if (result.total === undefined) {
+              const all = request.query
+                ? result.rows.filter((r) => r.name.toLowerCase().includes(request.query))
+                : result.rows
+              result.total = all.length
+              result.rows = all.sort(order).slice(request.offset, request.offset + 48)
+            }
           } catch (e) {
             result = { access: 0, rows: [], error: String(e) }
           }
@@ -114,17 +132,16 @@ export function SharedFiles({
       await Promise.all(Array.from({ length: Math.min(queue.length, 4) }, run))
       if (!stop) {
         load(false)
-        timer = window.setTimeout(scan, 10000)
+        timer = window.setTimeout(scan, Math.max(15000, ids.split(',').length * 1000))
       }
     }
     load(true)
-    setResults({})
-    scan()
+    timer = window.setTimeout(scan, query ? 200 : 0)
     return () => {
       stop = true
       clearTimeout(timer)
     }
-  }, [ids, revision, remoteOnly])
+  }, [ids, revision, remoteOnly, query, offsets])
   async function transfer(id: string, op: 'download' | 'copy' | 'preview' | 'open_own', row: Entry) {
     work(true)
     try {
@@ -144,11 +161,11 @@ export function SharedFiles({
   }
   const owners = [
     ...peers.map((p) => {
-      const m = db.members.find((m) => m.id === p.grant?.member)
+      const m = names.get(p.grant?.member ?? '')
       const label = peerLabel(p)
       return {
         id: p.id,
-        name: m && !label.startsWith(m.name) ? m.name + ' · ' + label : label,
+        name: m && !label.startsWith(m) ? m + ' · ' + label : label,
         active: !!p.ip,
       }
     }),
@@ -171,14 +188,17 @@ export function SharedFiles({
       <div className="lanLine">
         <h2>全部共享文件</h2>
         <LayoutButtons tiles={tiles} setTiles={setTiles} />
-        <small>{groups.reduce((n, g) => n + g.rows.length, 0)} 项</small>
+        <small>{groups.reduce((n, g) => n + (g.result?.total ?? g.rows.length), 0)} 项</small>
         <div className="spacer" />
         <input
           type="search"
           placeholder="搜索成员、设备或文件"
           aria-label="搜索共享文件"
           value={query}
-          onChange={(e) => search(e.target.value)}
+          onChange={(e) => {
+            offset({})
+            search(e.target.value)
+          }}
         />
         <button className="lite" disabled={loading} onClick={() => bump((i) => i + 1)}>
           <RefreshCw />
@@ -191,87 +211,112 @@ export function SharedFiles({
           : '本机离线，当前只能浏览自己的共享清单。上线后自动查找成员的共享文件。'}
       </p>
       {!groups.length && <p>未找到匹配的成员或文件。</p>}
-      {groups.map(({ name, id, rows, active, result }) => {
-        const local = id === localId
-        return (
-          <div className="sharedGroup" key={id}>
-            <div className="lanLine">
-              <b>{name}</b>
-              <small>
-                {!active
-                  ? '离线'
-                  : !result
-                    ? '正在获取…'
-                    : result.error
-                      ? '暂时无法读取'
-                      : local
-                        ? '本机'
-                        : result.access
-                          ? labels[result.access]
-                          : '未向本机开放'}
-              </small>
-              <div className="spacer" />
-              {!!result?.access && (
-                <button
-                  className="lite"
-                  onClick={() =>
-                    local
-                      ? command('open', { folder: 'share' }).catch((e) => toast(String(e)))
-                      : browse({ id, path: [] })
-                  }
-                >
-                  <FolderOpen />
-                  {local ? '打开本机目录' : '进入目录'}
-                </button>
-              )}
-            </div>
-            {result?.error && <p className="lanErr">{result.error}</p>}
-            {result?.access && !rows.length ? <p>{needle ? '未找到匹配文件' : '目录为空'}</p> : null}
-            <div className={'lanFiles ' + (tiles ? 'fileTiles' : '')}>
-              {rows.map((row) => (
-                <div className="lanEntry" key={row.name}>
+      <Paged items={groups} scope={query} size={12}>
+        {({ name, id, rows, active, result }) => {
+          const start = offsets[id] ?? 0
+          const total = result?.total ?? rows.length
+          const local = id === localId
+          return (
+            <div className="sharedGroup" key={id}>
+              <div className="lanLine">
+                <b>{name}</b>
+                <small>
+                  {!active
+                    ? '离线'
+                    : !result
+                      ? '正在获取…'
+                      : result.error
+                        ? '暂时无法读取'
+                        : local
+                          ? '本机'
+                          : result.access
+                            ? labels[result.access]
+                            : '未向本机开放'}
+                </small>
+                <div className="spacer" />
+                {!!result?.access && (
                   <button
-                    title={row.name}
-                    disabled={busy}
+                    className="lite"
                     onClick={() =>
                       local
-                        ? transfer(id, 'open_own', row)
-                        : row.folder
-                          ? browse({ id, path: [row.name] })
-                          : transfer(id, 'preview', row)
+                        ? command('open', { folder: 'share' }).catch((e) => toast(String(e)))
+                        : browse({ id, path: [] })
                     }
                   >
-                    {row.folder ? <Folder /> : <File />}
-                    <span>{row.name}</span>
+                    <FolderOpen />
+                    {local ? '打开本机目录' : '进入目录'}
                   </button>
-                  <small>{row.folder ? '文件夹' : size(row.size)}</small>
-                  {!local && (
-                    <>
-                      <small>{labels[row.access ?? result!.access]}</small>
-                      <button
-                        className="icon"
-                        title="复制到系统剪贴板"
-                        disabled={busy}
-                        onClick={() => transfer(id, 'copy', row)}
-                      >
-                        <Copy />
-                      </button>
-                      <button
-                        className="icon"
-                        title="下载到本地"
-                        disabled={busy}
-                        onClick={() => transfer(id, 'download', row)}
-                      >
-                        <Download />
-                      </button>
-                    </>
-                  )}
+                )}
+              </div>
+              {result?.error && <p className="lanErr">{result.error}</p>}
+              {result?.access && !rows.length ? <p>{needle ? '未找到匹配文件' : '目录为空'}</p> : null}
+              <div className={'lanFiles ' + (tiles ? 'fileTiles' : '')}>
+                {rows.map((row) => (
+                  <div className="lanEntry" key={row.name}>
+                    <button
+                      title={row.name}
+                      disabled={busy}
+                      onClick={() =>
+                        local
+                          ? transfer(id, 'open_own', row)
+                          : row.folder
+                            ? browse({ id, path: [row.name] })
+                            : transfer(id, 'preview', row)
+                      }
+                    >
+                      {row.folder ? <Folder /> : <File />}
+                      <span>{row.name}</span>
+                    </button>
+                    <small>{row.folder ? '文件夹' : size(row.size)}</small>
+                    {!local && (
+                      <>
+                        <small>{labels[row.access ?? result!.access]}</small>
+                        <button
+                          className="icon"
+                          title="复制到系统剪贴板"
+                          disabled={busy}
+                          onClick={() => transfer(id, 'copy', row)}
+                        >
+                          <Copy />
+                        </button>
+                        <button
+                          className="icon"
+                          title="下载到本地"
+                          disabled={busy}
+                          onClick={() => transfer(id, 'download', row)}
+                        >
+                          <Download />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {(total > 48 || start > 0) && (
+                <div className="pageTools">
+                  <button
+                    className="link"
+                    disabled={!start || loading}
+                    onClick={() => offset((o) => ({ ...o, [id]: Math.max(0, start - 48) }))}
+                  >
+                    上一页
+                  </button>
+                  <small>
+                    {start + 1}–{Math.min(start + 48, total)} / {total}
+                  </small>
+                  <button
+                    className="link"
+                    disabled={start + 48 >= total || loading}
+                    onClick={() => offset((o) => ({ ...o, [id]: start + 48 }))}
+                  >
+                    下一页
+                  </button>
                 </div>
-              ))}
+              )}
             </div>
-          </div>
-        )
-      })}
+          )
+        }}
+      </Paged>
     </section>
   )
 }
@@ -362,37 +407,39 @@ export function SharingSettings({ db, peers, toast }: Props) {
       {err && <p className="lanErr">{err}</p>}
       <div className="shareRules">
         <div className="ruleList">
-          {items.map((item) => {
-            const key = item.name,
-              r = ruleFor(local, key)
-            return (
-              <button
-                key={key}
-                disabled={busy || (dirty && name !== key)}
-                aria-pressed={key === name}
-                onClick={() => {
-                  if (key !== name) select(local, key)
-                }}
-              >
-                {!key ? <HardDrive /> : item.folder ? <Folder /> : <File />}
-                <span>
-                  {key || '整个共享目录'}
-                  <small>
-                    {key && !names.has(key)
-                      ? '文件已移除'
-                      : r
-                        ? labels[r.access] +
-                          (Object.keys(r.members).length
-                            ? ' · 指定 ' + Object.keys(r.members).length + ' 人'
-                            : '')
-                        : key
-                          ? '继承目录'
-                          : '按设备授权'}
-                  </small>
-                </span>
-              </button>
-            )
-          })}
+          <Paged items={items}>
+            {(item) => {
+              const key = item.name,
+                r = ruleFor(local, key)
+              return (
+                <button
+                  key={key}
+                  disabled={busy || (dirty && name !== key)}
+                  aria-pressed={key === name}
+                  onClick={() => {
+                    if (key !== name) select(local, key)
+                  }}
+                >
+                  {!key ? <HardDrive /> : item.folder ? <Folder /> : <File />}
+                  <span>
+                    {key || '整个共享目录'}
+                    <small>
+                      {key && !names.has(key)
+                        ? '文件已移除'
+                        : r
+                          ? labels[r.access] +
+                            (Object.keys(r.members).length
+                              ? ' · 指定 ' + Object.keys(r.members).length + ' 人'
+                              : '')
+                          : key
+                            ? '继承目录'
+                            : '按设备授权'}
+                    </small>
+                  </span>
+                </button>
+              )
+            }}
+          </Paged>
         </div>
         <div className="ruleEditor">
           <h2>{name || '整个共享目录'}</h2>
@@ -435,35 +482,37 @@ export function SharingSettings({ db, peers, toast }: Props) {
                 />
               </div>
               <div className="memberRules">
-                {people.map((m) => {
-                  const devices = peers.filter((p) => p.grant?.member === m.id)
-                  return (
-                    <label key={m.id}>
-                      <span>
-                        {m.name}
-                        <small>
-                          {groupName(db, m.group)} ·{' '}
-                          {devices.some((p) => p.ip) ? '在线' : devices.length ? '离线' : '待关联设备'}
-                        </small>
-                      </span>
-                      <select
-                        aria-label={m.name + '的共享权限'}
-                        value={draft.members[m.id] ?? -1}
-                        disabled={busy}
-                        onChange={(e) => {
-                          const members = { ...draft.members }
-                          if (+e.target.value < 0) delete members[m.id]
-                          else members[m.id] = +e.target.value
-                          edit({ ...draft, members })
-                          change(true)
-                        }}
-                      >
-                        <option value={-1}>默认 · {labels[draft.access]}</option>
-                        <AccessOptions />
-                      </select>
-                    </label>
-                  )
-                })}
+                <Paged items={people} scope={query}>
+                  {(m) => {
+                    const devices = peers.filter((p) => p.grant?.member === m.id)
+                    return (
+                      <label key={m.id}>
+                        <span>
+                          {m.name}
+                          <small>
+                            {groupName(db, m.group)} ·{' '}
+                            {devices.some((p) => p.ip) ? '在线' : devices.length ? '离线' : '待关联设备'}
+                          </small>
+                        </span>
+                        <select
+                          aria-label={m.name + '的共享权限'}
+                          value={draft.members[m.id] ?? -1}
+                          disabled={busy}
+                          onChange={(e) => {
+                            const members = { ...draft.members }
+                            if (+e.target.value < 0) delete members[m.id]
+                            else members[m.id] = +e.target.value
+                            edit({ ...draft, members })
+                            change(true)
+                          }}
+                        >
+                          <option value={-1}>默认 · {labels[draft.access]}</option>
+                          <AccessOptions />
+                        </select>
+                      </label>
+                    )
+                  }}
+                </Paged>
                 {!people.length && <p>{query ? '无匹配成员' : '请先在工作室设置中添加成员。'}</p>}
               </div>
             </>

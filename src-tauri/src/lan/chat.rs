@@ -1,7 +1,19 @@
 use super::*;
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use cap_std::fs::Dir;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::BTreeMap;
+mod delivery;
+mod uploads;
+pub(super) use uploads::Upload;
+#[derive(Clone, Serialize, Deserialize, Default)]
+struct Proof {
+    public: String,
+    signature: String,
+    time: i64,
+    mentions: Vec<String>,
+    ding: bool,
+}
 
 const SHARES: &str = "会话共享";
 pub(super) const MARKER: &str = ".chat";
@@ -23,14 +35,29 @@ struct Message {
     room: Room,
     body: String,
     card: Option<Card>,
+    #[serde(default)]
+    proof: Option<Proof>,
 }
 pub(super) fn open(home: &Path) -> Result<Connection> {
     let db = Connection::open(home.join("conversations.sqlite3"))?;
-    db.execute_batch("PRAGMA foreign_keys=ON;
+    db.busy_timeout(Duration::from_secs(3))?;
+    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
  CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, info TEXT NOT NULL, unread INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, room TEXT NOT NULL REFERENCES rooms(id),sender TEXT NOT NULL,body TEXT NOT NULL,card TEXT NOT NULL,created INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS history ON messages(room,seq);
- CREATE TABLE IF NOT EXISTS pending (id TEXT NOT NULL REFERENCES messages(id),peer TEXT NOT NULL,PRIMARY KEY(id,peer));")?;
+ CREATE TABLE IF NOT EXISTS pending (id TEXT NOT NULL REFERENCES messages(id),peer TEXT NOT NULL,PRIMARY KEY(id,peer));
+ CREATE INDEX IF NOT EXISTS queue_by_peer ON pending(peer);
+ CREATE INDEX IF NOT EXISTS by_time ON messages(room,created,seq);
+ CREATE INDEX IF NOT EXISTS only_files ON messages(seq) WHERE card!='null';
+ CREATE TABLE IF NOT EXISTS signed(seq INTEGER PRIMARY KEY REFERENCES messages(seq),proof TEXT NOT NULL,via TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS feed(room TEXT PRIMARY KEY REFERENCES rooms(id),head INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS cursors(peer TEXT NOT NULL,room TEXT NOT NULL REFERENCES rooms(id),seen INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(peer,room));
+ CREATE TABLE IF NOT EXISTS alerts(seq INTEGER PRIMARY KEY REFERENCES messages(seq),room TEXT NOT NULL,priority INTEGER NOT NULL,unread INTEGER NOT NULL,waiting INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS alert_room ON alerts(room,seq) WHERE unread=1 OR waiting=1;
+ CREATE INDEX IF NOT EXISTS new_alerts ON alerts(priority,seq) WHERE unread=1;
+ CREATE INDEX IF NOT EXISTS incoming_alerts ON alerts(seq) WHERE unread=1;
+ CREATE TABLE IF NOT EXISTS receipts(id TEXT NOT NULL REFERENCES messages(id),peer TEXT NOT NULL,queued INTEGER NOT NULL,PRIMARY KEY(id,peer));
+ CREATE INDEX IF NOT EXISTS send_receipts ON receipts(peer) WHERE queued=1;")?;
     Ok(db)
 }
 fn room(db: &Connection, id: &str) -> Result<Option<Room>> {
@@ -86,173 +113,26 @@ impl Lan {
             )
             .unwrap_or_default()
     }
-    fn save_message(&self, sender: &str, m: &Message) -> Result<()> {
-        let me = &self.key.id;
-        let outgoing = me == sender;
-        let r = &m.room;
-        ensure!(
-            Uuid::parse_str(&m.id).is_ok()
-                && m.id.len() == 36
-                && m.body.len() <= 16000
-                && (!m.body.trim().is_empty() || m.card.is_some()),
-            "消息无效或过长"
-        );
-        ensure!(
-            r.people.contains_key(me)
-                && r.people.contains_key(sender)
-                && r.people.len() >= 2
-                && r.people.iter().all(|(k, n)| device(k) && short(n).is_ok()),
-            "会话成员无效"
-        );
-        if let Some(c) = &m.card {
-            files::name(&c.name)?;
-        }
-        let mut db = self.chat.lock().unwrap();
-        let tx = db.transaction()?;
-        let old = room(&tx, &r.id)?;
-        if let Some(old) = old {
-            ensure!(
-                r.title == old.title
-                    && r.people.keys().eq(old.people.keys())
-                    && (r.title.is_empty() || r.people == old.people),
-                "会话信息不符"
-            );
-        } else {
-            if r.title.is_empty() {
-                ensure!(
-                    r.people.len() == 2 && r.id == direct(&r.people),
-                    "私聊信息无效"
-                );
-            } else {
-                let nonce = r.id.split(':').nth(1).unwrap_or_default();
-                ensure!(
-                    !short(&r.title)?.is_empty()
-                        && Uuid::parse_str(nonce).is_ok()
-                        && r.id == group_id(nonce, &r.title, &r.people)?,
-                    "群聊信息无效"
-                );
-            }
-            tx.execute(
-                "INSERT INTO rooms(id,info) VALUES(?,?)",
-                params![r.id, serde_json::to_string(r)?],
-            )?;
-        }
-        let row = tx.execute(
-            "INSERT OR IGNORE INTO messages(id,room,sender,body,card,created) VALUES(?,?,?,?,?,?)",
-            params![
-                m.id,
-                r.id,
-                sender,
-                m.body,
-                serde_json::to_string(&m.card)?,
-                chrono::Utc::now().timestamp_millis()
-            ],
-        )?;
-        if row == 0 {
-            let same: bool = tx.query_row(
-                "SELECT sender=? AND room=? FROM messages WHERE id=?",
-                params![sender, r.id, m.id],
-                |v| v.get(0),
-            )?;
-            ensure!(same && !outgoing, "消息标识冲突");
-        } else if outgoing {
-            for id in r.people.keys().filter(|id| *id != me) {
-                tx.execute(
-                    "INSERT INTO pending(id,peer) VALUES(?,?)",
-                    params![m.id, id],
-                )?;
-            }
-        } else {
-            tx.execute("UPDATE rooms SET unread=unread+1 WHERE id=?", [&r.id])?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-    pub(super) fn receive_chat(&self, peer: &str, req: &Value) -> Result<Value> {
-        let message: Message = serde_json::from_value(req["message"].clone())?;
-        let seen = self
-            .peers
-            .lock()
-            .unwrap()
-            .get(peer)
-            .is_some_and(|p| p.at.elapsed().as_secs() < TTL);
-        let known = self.config.lock().unwrap().contacts.contains_key(peer);
-        ensure!(
-            peer != self.key.id
-                && (seen || known || room(&self.chat.lock().unwrap(), &message.room.id)?.is_some()),
-            "请先发现对方设备"
-        );
-        self.save_message(peer, &message)?;
-        Ok(json!({"received":message.id}))
-    }
-    pub(super) fn flush_chat(&self) -> Result<()> {
-        if !self.online() {
-            return Ok(());
-        }
-        let queued = {
-            let db = self.chat.lock().unwrap();
-            let mut stmt=db.prepare("SELECT p.peer,m.id,r.info,m.body,m.card FROM pending p JOIN messages m ON m.id=p.id JOIN rooms r ON r.id=m.room WHERE m.seq=(SELECT min(m2.seq) FROM pending p2 JOIN messages m2 ON m2.id=p2.id WHERE p2.peer=p.peer AND m2.room=m.room)")?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        let mut batches = BTreeMap::<String, Vec<Message>>::new();
-        for (peer, id, info, body, card) in queued {
-            if self.address(&peer).is_err() {
-                continue;
-            }
-            let m = Message {
-                id,
-                room: serde_json::from_str(&info)?,
-                body,
-                card: serde_json::from_str(&card)?,
-            };
-            batches.entry(peer).or_default().push(m);
-        }
-        // Only serialize sends to the same device. Never hold the database over I/O.
-        thread::scope(|scope| {
-            for (peer, messages) in batches {
-                if !self.sending.lock().unwrap().insert(peer.clone()) {
-                    continue;
-                }
-                scope.spawn(move || {
-                    for m in messages {
-                        if let Ok((_, ack)) = self.remote(&peer, json!({"op":"chat","message":m})) {
-                            if ack["received"] == m.id {
-                                let _ = self.chat.lock().unwrap().execute(
-                                    "DELETE FROM pending WHERE id=? AND peer=?",
-                                    params![m.id, peer],
-                                );
-                            }
-                        }
-                    }
-                    self.sending.lock().unwrap().remove(&peer);
-                });
-            }
-        });
-        Ok(())
-    }
     pub(super) fn chat_action(&self, op: &str, v: &Value, chosen: &[PathBuf]) -> Result<Value> {
         let me = &self.key.id;
         match op {
+            "chat_confirm" => self.confirm(text(v, "id")?),
+            "chat_paste" => self.paste(v, chosen),
+            s if s.starts_with("chat_upload_") => self.upload_chat(s, v),
             "chat_flush" => {
                 self.flush_chat()?;
                 Ok(Value::Null)
             }
             "chat_rooms" => {
                 let db = self.chat.lock().unwrap();
-                let mut stmt=db.prepare("SELECT r.info,r.unread,m.body,m.card,m.created FROM rooms r LEFT JOIN messages m ON m.seq=(SELECT max(seq) FROM messages WHERE room=r.id) ORDER BY m.seq DESC")?;
+                let mut stmt=db.prepare("SELECT r.info,r.unread,substr(m.body,1,170),m.card,m.created,
+                (SELECT max(priority) FROM alerts a WHERE a.room=r.id AND (unread=1 OR waiting=1)) FROM rooms r
+                LEFT JOIN messages m ON m.seq=(SELECT seq FROM messages WHERE room=r.id ORDER BY created DESC,seq DESC LIMIT 1) ORDER BY m.created DESC,m.seq DESC")?;
                 let mut rows = stmt.query([])?;
                 let mut data = vec![];
                 while let Some(row) = rows.next()? {
                     let mut item: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+                    item["priority"] = json!(row.get::<_, Option<u8>>(5)?);
                     item["unread"] = json!(row.get::<_, i64>(1)?);
                     let card = row.get::<_, Option<String>>(3)?;
                     let body = row.get::<_, Option<String>>(2)?.unwrap_or_default();
@@ -262,7 +142,7 @@ impl Lan {
                             .unwrap_or_default()["name"]
                             .clone()
                     } else {
-                        json!(body.chars().take(70).collect::<String>())
+                        json!(body.chars().take(170).collect::<String>())
                     };
                     item["time"] = json!(row.get::<_, Option<i64>>(4)?);
                     data.push(item)
@@ -307,13 +187,14 @@ impl Lan {
                         params![id, serde_json::to_string(&r)?],
                     )?;
                 } else {
-                    self.save_message(
-                        me,
-                        &Message {
+                    self.originate(
+                        v,
+                        Message {
                             id: Uuid::new_v4().to_string(),
                             room: r,
                             body: "创建了群聊".into(),
                             card: None,
+                            proof: None,
                         },
                     )?;
                 }
@@ -321,8 +202,11 @@ impl Lan {
             }
             "chat_files" => {
                 let db = self.chat.lock().unwrap();
-                let mut stmt=db.prepare("SELECT m.id,m.sender,m.card,m.created,r.info FROM messages m JOIN rooms r ON m.room=r.id WHERE m.card!='null' ORDER BY m.seq DESC")?;
-                let mut rows = stmt.query([])?;
+                let mut stmt=db.prepare("SELECT m.id,m.sender,m.card,m.created,r.info,m.seq FROM messages m JOIN rooms r ON m.room=r.id WHERE m.card!='null' AND m.seq<?1 AND (?2='' OR instr(lower(json_extract(m.card,'$.name')||' '||r.info),lower(?2))>0) ORDER BY m.seq DESC LIMIT 60")?;
+                let mut rows = stmt.query(params![
+                    v["before"].as_i64().unwrap_or(i64::MAX),
+                    v["query"].as_str().unwrap_or("")
+                ])?;
                 let mut data = Vec::new();
                 while let Some(row) = rows.next()? {
                     let room: Room = serde_json::from_str(row.get_ref(4)?.as_str()?)?;
@@ -340,28 +224,61 @@ impl Lan {
                         "from":row.get::<_,String>(1)?,
                         "file":serde_json::from_str::<Value>(row.get_ref(2)?.as_str()?)?,
                         "time":row.get::<_,i64>(3)?,
-                        "title":title
+                        "seq":row.get::<_,i64>(5)?, "title":title
                     }));
                 }
                 Ok(json!(data))
             }
             "chat_history" => {
                 let rid = text(v, "room")?;
-                let db = self.chat.lock().unwrap();
-                let mut stmt=db.prepare("SELECT seq,id,sender,body,card,created,(SELECT count(*) FROM pending WHERE id=m.id) FROM messages m WHERE room=? AND seq<? AND (?=0 OR card!='null')
-                AND instr(lower(body || ' ' || coalesce(json_extract(card,'$.name'),'')),lower(?))>0 ORDER BY seq DESC LIMIT 100")?;
-                let mut rows = stmt.query(params![
-                    rid,
-                    v["before"].as_i64().unwrap_or(i64::MAX),
-                    v["files"] == true,
-                    v["query"].as_str().unwrap_or("")
-                ])?;
+                let mut db = self.chat.lock().unwrap();
+                let before = v["before"].as_i64().unwrap_or(i64::MAX);
+                let time: i64 = db
+                    .query_row(
+                        "SELECT created FROM messages WHERE seq=? AND room=?",
+                        params![before, rid],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(i64::MAX);
                 let mut data = vec![];
-                while let Some(r) = rows.next()? {
-                    data.push(json!({"seq":r.get::<_,i64>(0)?,"id":r.get::<_,String>(1)?,"from":r.get::<_,String>(2)?,"text":r.get::<_,String>(3)?,"file":serde_json::from_str::<Value>(r.get_ref(4)?.as_str()?)?,"time":r.get::<_,i64>(5)?,"pending":r.get::<_,i64>(6)?}));
+                {
+                    let mut stmt=db.prepare("SELECT m.seq,m.id,m.sender,m.body,m.card,m.created,
+                     (SELECT count(*) FROM pending WHERE id=m.id),s.proof,a.waiting,
+                     (SELECT count(*) FROM receipts WHERE id=m.id AND queued=0),s.via
+                     FROM messages m LEFT JOIN signed s ON s.seq=m.seq LEFT JOIN alerts a ON a.seq=m.seq
+                     WHERE m.room=?1 AND (m.created,m.seq)<(?2,?3) AND (?4=0 OR m.card!='null')
+                     AND (?5='' OR instr(lower(m.body||' '||coalesce(json_extract(m.card,'$.name'),'')),lower(?5))>0)
+                     AND (?6=0 OR a.waiting=1) ORDER BY m.created DESC,m.seq DESC LIMIT 100")?;
+                    let mut rows = stmt.query(params![
+                        rid,
+                        time,
+                        before,
+                        v["files"] == true,
+                        v["query"].as_str().unwrap_or(""),
+                        v["waiting"] == true
+                    ])?;
+                    while let Some(r) = rows.next()? {
+                        let p = r
+                            .get::<_, Option<String>>(7)?
+                            .map(|s| serde_json::from_str::<Proof>(&s))
+                            .transpose()?
+                            .unwrap_or_default();
+                        let author = r.get::<_, String>(2)?;
+                        let relay = r.get::<_, Option<String>>(10)?.filter(|s| s != &author);
+                        data.push(json!({"seq":r.get::<_,i64>(0)?,"id":r.get::<_,String>(1)?,"from":author,"text":r.get::<_,String>(3)?,"file":serde_json::from_str::<Value>(r.get_ref(4)?.as_str()?)?,"time":r.get::<_,i64>(5)?,"pending":r.get::<_,i64>(6)?,"ding":p.ding,"mentions":p.mentions,"waiting":r.get::<_,Option<bool>>(8)?.unwrap_or(false),"confirmed":r.get::<_,i64>(9)?,"relay":relay}));
+                    }
                 }
-                if v["before"].is_null() && v["hidden"] != true {
-                    db.execute("UPDATE rooms SET unread=0 WHERE unread>0 AND id=?", [rid])?;
+                if v["before"].is_null() && v["hidden"] != true && v["waiting"] != true {
+                    let tx = db.transaction()?;
+                    if tx.execute("UPDATE rooms SET unread=0 WHERE unread>0 AND id=?", [rid])? > 0 {
+                        tx.execute(
+                            "UPDATE alerts SET unread=0 WHERE room=? AND unread=1",
+                            [rid],
+                        )?;
+                        self.chat_revision.fetch_add(1, SeqCst);
+                    }
+                    tx.commit()?;
                 }
                 data.reverse();
                 Ok(json!(data))
@@ -375,11 +292,16 @@ impl Lan {
                     room: r,
                     body: String::new(),
                     card: None,
+                    proof: None,
                 };
                 if op == "chat_send" {
                     m.body = text(v, "text")?.trim().into();
-                    self.save_message(me, &m)?;
+                    self.originate(v, m)?;
                 } else {
+                    let _copy = self
+                        .outgoing
+                        .try_lock()
+                        .map_err(|_| anyhow!("正在复制文件，请稍后再试"))?;
                     let src = chosen.first().context("请选择文件或目录")?;
                     let name = files::name(
                         src.file_name()
@@ -405,7 +327,7 @@ impl Lan {
                     });
                     let dest = base.join(&id);
                     fs::rename(tmp.path(), &dest)?;
-                    if let Err(err) = self.save_message(me, &m) {
+                    if let Err(err) = self.originate(v, m) {
                         let _ = fs::remove_dir_all(dest);
                         return Err(err);
                     }

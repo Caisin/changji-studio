@@ -1,6 +1,6 @@
 [package]
 name = "changji"
-version = "1.4.3"
+version = "1.4.4"
 edition = "2021"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -24,5 +24,9 @@ cap-std = "4"
 if-addrs = "0.16"
 tauri-plugin-deep-link = "2.6"
 tauri-plugin-single-instance = { version = "2.5", features = ["deep-link"] }
+xeddsa = "1.1"
+rand = "0.10"
+tauri-plugin-notification = "2"
+base64 = "0.22"
 [profile.release]
 strip = true

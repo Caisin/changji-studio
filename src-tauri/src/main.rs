@@ -545,6 +545,7 @@ fn main() {
             lan::reveal(app)
         }))
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let home = app.path().app_data_dir()?;
             fs::create_dir_all(&home)?;

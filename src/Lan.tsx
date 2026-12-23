@@ -1,3 +1,4 @@
+import { Paged } from './Paged'
 import { useEffect, useRef, useState } from 'react'
 import {
   type Grant,
@@ -817,9 +818,13 @@ function PeerPanel({
                 <LayoutButtons tiles={tiles} setTiles={setTiles} />
               </div>
               <div className={'lanFiles ' + (tiles ? 'fileTiles' : '')}>
-                {files
-                  .filter((row) => row.name.toLowerCase().includes(fileSearch.trim().toLowerCase()))
-                  .map((row) => (
+                <Paged
+                  scope={fileSearch + path.join('/')}
+                  items={files.filter((row) =>
+                    row.name.toLowerCase().includes(fileSearch.trim().toLowerCase()),
+                  )}
+                >
+                  {(row) => (
                     <div
                       className={'lanEntry ' + (row.name === selection ? 'chosen' : '')}
                       key={row.name}
@@ -874,7 +879,8 @@ function PeerPanel({
                         </>
                       )}
                     </div>
-                  ))}
+                  )}
+                </Paged>
               </div>
               {!files.length && <p className="lanBlank">此目录暂无文件</p>}
               <p>

@@ -8,6 +8,7 @@ use std::io::Read;
 pub(crate) struct Hub {
     pub(super) nodes: Mutex<Vec<Weak<Lan>>>,
     active: AtomicUsize,
+    pub(super) outbound: AtomicUsize,
 }
 impl Hub {
     pub(super) fn snapshot(&self) -> Vec<Arc<Lan>> {
@@ -144,9 +145,9 @@ impl Lan {
                 let ips = HashSet::<Ipv4Addr>::new();
                 for net in self.hub.snapshot() {
                     // Keep delivery active for every hosted studio when its window is hidden.
-                    if net.chat_counts().1 > 0 {
+                    if net.has_chat_work() && net.hub.outbound.load(SeqCst) < 6 {
                         let host = net.clone();
-                        thread::spawn(move || {
+                        let _ = thread::Builder::new().spawn(move || {
                             let _ = host.flush_chat();
                         });
                     }
@@ -184,16 +185,27 @@ impl Lan {
                     }
                 }
             }
-            if let Ok((tcp, addr)) = listener.accept() {
-                if let IpAddr::V4(ip) = addr.ip() {
-                    if local(ip) && self.hub.active.load(SeqCst) < 12 {
-                        let hub = self.hub.clone();
-                        hub.active.fetch_add(1, SeqCst);
-                        thread::spawn(move || {
-                            let _ = hub.accept(tcp, ip, epoch);
-                            hub.active.fetch_sub(1, SeqCst);
-                        });
-                    }
+            for _ in 0..8 {
+                if self.hub.active.load(SeqCst) >= 12 {
+                    break;
+                }
+                let Ok((tcp, addr)) = listener.accept() else {
+                    break;
+                };
+                let IpAddr::V4(ip) = addr.ip() else { continue };
+                if !local(ip) {
+                    continue;
+                }
+                let hub = self.hub.clone();
+                hub.active.fetch_add(1, SeqCst);
+                if thread::Builder::new()
+                    .spawn(move || {
+                        let _ = hub.accept(tcp, ip, epoch);
+                        hub.active.fetch_sub(1, SeqCst);
+                    })
+                    .is_err()
+                {
+                    self.hub.active.fetch_sub(1, SeqCst);
                 }
             }
             thread::sleep(Duration::from_millis(35));

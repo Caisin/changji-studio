@@ -38,6 +38,11 @@ assert(binary.includes('lan.sqlite3'),'缺少局域网配置')
 assert(binary.includes('ON CONFLICT(id) DO UPDATE SET revoked=0') && binary.includes('成员的项目权限已变化'),'缺少成员批量授权模块')
 assert(binary.includes('studio_defaults') && binary.includes('blocked_invites'),'缺少工作室自动分享或旧邀请撤权模块')
 assert(binary.includes('conversations.sqlite3') && binary.includes('群聊信息无效') && !binary.includes('请等待群主同步群聊'),'缺少去中心化群聊模块')
+assert(binary.includes('chat_offer') && binary.includes('chat_receipt'),'缺少群消息同步或回执')
+// Optimized Rust string comparisons may not retain the complete command literal.
+assert(binary.includes('文件分片不连续') && binary.includes('粘贴文件超过声明长度'),'缺少粘贴分片校验')
+assert(fs.readdirSync('dist/assets').some(name=>/^ChatEditor-.*\.js$/.test(name) &&
+ fs.readFileSync('dist/assets/'+name).includes('chat_upload_chunk')),'缺少聊天编辑器或粘贴分片命令')
 assert(binary.includes('studios.sqlite3'),'缺少多工作室清单')
 assert(binary.includes('studio.sqlite3'),'缺少 SQLite 存储模块')
 assert(binary.includes('无效的收件目录'),'缺少自动接收功能')

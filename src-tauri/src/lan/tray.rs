@@ -56,6 +56,73 @@ pub fn setup(app: &mut tauri::App) -> Result<()> {
         }
     }
     app.manage(Service(toggle));
+    if let Ok(net) = &network {
+        let app = app.handle().clone();
+        let hub = Arc::downgrade(&net.hub);
+        thread::Builder::new()
+            .name("chat-notices".into())
+            .spawn(move || {
+                use tauri_plugin_notification::NotificationExt;
+                let mut revisions = HashMap::new();
+                let mut notified = HashMap::new();
+                while let Some(hub) = hub.upgrade() {
+                    thread::sleep(Duration::from_secs(2));
+                    let Some(window) = app.get_webview_window("main") else {
+                        break;
+                    };
+                    let mut total = 0;
+                    let mut priority = 0;
+                    let mut fresh = false;
+                    let studios = hub.snapshot();
+                    if studios
+                        .iter()
+                        .all(|n| revisions.get(&n.key.id) == Some(&n.chat_revision.load(SeqCst)))
+                    {
+                        continue;
+                    }
+                    for net in studios {
+                        revisions.insert(net.key.id.clone(), net.chat_revision.load(SeqCst));
+                        let (count, _) = net.chat_counts();
+                        total += count;
+                        if count == 0 {
+                            continue;
+                        }
+                        let notice = net.chat_notice();
+                        let seq = notice["latest"].as_i64().unwrap_or_default();
+                        let last = notified.entry(net.key.id.clone()).or_insert(0);
+                        if seq > *last {
+                            *last = seq;
+                            fresh = true;
+                            priority =
+                                priority.max(notice["priority"].as_i64().unwrap_or_default());
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    let _ = window.set_badge_count((total > 0).then_some(total));
+                    if !fresh
+                        || (window.is_focused().unwrap_or(false)
+                            && window.is_visible().unwrap_or(false))
+                    {
+                        continue;
+                    }
+                    let title = match priority {
+                        2 => "有人给你发了钉提醒",
+                        1 => "有人在会话中 @ 你",
+                        _ => "场记统筹 · 新消息",
+                    };
+                    let _ = app
+                        .notification()
+                        .builder()
+                        .title(title)
+                        .body(format!("你有 {total} 条未读消息，打开场记统筹查看"))
+                        .show();
+                    if priority > 0 {
+                        let _ = window
+                            .request_user_attention(Some(tauri::UserAttentionType::Informational));
+                    }
+                }
+            })?;
+    }
     super::invite::listen(app.handle());
     TrayIconBuilder::with_id("studio")
         .icon(app.default_window_icon().context("缺少应用图标")?.clone())

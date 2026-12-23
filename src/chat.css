@@ -617,3 +617,346 @@ aside nav .nav {
     font-size: 10px;
   }
 }
+
+.chatGrid {
+  grid-template-columns: minmax(205px, 25%) minmax(0, 1fr);
+}
+.thread > .messages {
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+.messages article {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 90px;
+}
+.compose {
+  position: relative;
+  background: white;
+  padding: 8px 16px 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+.compose .chatToolbar {
+  gap: 4px;
+}
+.chatToolbar button {
+  font-size: 12px;
+  line-height: 26px;
+  color: #4e5971;
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+.chatToolbar button svg {
+  width: 16px;
+  height: 16px;
+}
+.chatToolbar button:hover,
+.chatToolbar button[aria-pressed='true'] {
+  background: #efebff;
+  color: #6547d7;
+}
+.chatToolbar button[aria-pressed='true'] {
+  background: #fff0d7;
+  color: #ac5e0b;
+}
+.chatToolbar i {
+  height: 14px;
+  width: 1px;
+  background: #e6e9f1;
+  margin: 0 2px;
+}
+.chatToolbar small {
+  margin-left: auto;
+  color: #77849a;
+  font-size: 11px;
+}
+.chatInput {
+  position: relative;
+  min-width: 0;
+}
+.chatInput .tiptap {
+  outline: none;
+  min-height: 58px;
+  max-height: min(22vh, 205px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  font-size: 14px;
+  padding: 5px 6px;
+  color: #20263c;
+}
+.chatInput .tiptap > p:only-child:has(> br:only-child):before {
+  content: '输入消息，@ 提及成员，Shift + Enter 换行';
+  color: #969fb2;
+  pointer-events: none;
+  float: left;
+  height: 0;
+}
+.messages article > .chatMarkdown {
+  max-width: 86%;
+  padding: 10px 14px;
+  border: 1px solid #e7ebf4;
+  border-radius: 4px 14px 14px;
+  background: #fff;
+}
+.messages article.out > .chatMarkdown {
+  background: #6553d5;
+  color: white;
+  border-radius: 14px 4px 14px 14px;
+  border-color: transparent;
+}
+.chatMarkdown,
+.chatInput .tiptap {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 14px;
+  line-height: 1.6;
+  text-align: left;
+  min-width: 0;
+}
+.chatInput .tiptap {
+  white-space: pre-wrap;
+}
+:is(.chatMarkdown, .chatInput .tiptap) :is(p, h1, h2, h3, h4, ul, ol, blockquote, pre, table) {
+  margin: 0 0 0.55em;
+  color: inherit;
+  line-height: 1.55;
+  font-size: inherit;
+  white-space: inherit;
+}
+:is(.chatMarkdown, .chatInput .tiptap) :last-child {
+  margin-bottom: 0;
+}
+:is(.chatMarkdown, .chatInput .tiptap) h1 {
+  font-size: 1.36em;
+}
+:is(.chatMarkdown, .chatInput .tiptap) h2 {
+  font-size: 1.22em;
+}
+:is(.chatMarkdown, .chatInput .tiptap) h3 {
+  font-size: 1.1em;
+}
+:is(.chatMarkdown, .chatInput .tiptap) :is(ul, ol) {
+  padding-left: 1.7em;
+}
+:is(.chatMarkdown, .chatInput .tiptap) blockquote {
+  border-left: 3px solid #a99bfa;
+  padding-left: 10px;
+}
+:is(.chatMarkdown, .chatInput .tiptap) code {
+  background: #8282ae26;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 0.93em;
+}
+:is(.chatMarkdown, .chatInput .tiptap) pre {
+  background: #242739;
+  color: #ebeeff;
+  white-space: pre;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 8px;
+  max-height: 300px;
+}
+:is(.chatMarkdown, .chatInput .tiptap) pre code {
+  background: none;
+  padding: 0;
+}
+:is(.chatMarkdown, .chatInput .tiptap) table {
+  display: block;
+  overflow: auto;
+  border-collapse: collapse;
+  width: auto;
+}
+:is(.chatMarkdown, .chatInput .tiptap) :is(th, td) {
+  color: inherit;
+  background: transparent;
+  padding: 5px 9px;
+  position: static;
+  height: auto;
+  border: 1px solid #a6b1d47a;
+  white-space: normal;
+}
+:is(.chatMarkdown, .chatInput .tiptap) mark {
+  background: #eae6ff;
+  color: #5234ba;
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-weight: 600;
+}
+.chatLink {
+  text-decoration: underline;
+}
+.mentionList {
+  position: absolute;
+  z-index: 15;
+  bottom: calc(100% + 5px);
+  left: 0;
+  width: 260px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  max-height: 188px;
+  overflow: auto;
+  background: white;
+  box-shadow: 0 10px 35px #19264d29;
+}
+.mentionList button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 8px;
+  border-radius: 7px;
+  text-align: left;
+  font-size: 13px;
+}
+.mentionList button:hover,
+.mentionList button[aria-selected='true'] {
+  color: #6844e6;
+  background: #f0edff;
+}
+.mentionList small {
+  font-size: 10px;
+  color: #8490a0;
+}
+.mentionHint,
+.dingTag {
+  color: #b35409;
+}
+.dingTag,
+.pageTools {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+.dingTag svg {
+  width: 14px;
+}
+.pageTools {
+  grid-column: 1/-1;
+  justify-content: center;
+  padding: 8px;
+  flex-wrap: wrap;
+}
+.pageTools button {
+  font-size: 12px;
+}
+.mdCover {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  z-index: 120;
+  background: #12193157;
+}
+.mdDocument {
+  background: #fff;
+  width: min(960px, 90vw);
+  height: 78vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 15px;
+  overflow: hidden;
+}
+.mdDocument > section {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  flex: 1;
+  min-height: 0;
+  border-block: 1px solid var(--line);
+}
+.mdDocument textarea,
+.mdDocument article {
+  min-width: 0;
+  border: none;
+  border-radius: 0;
+  resize: none;
+  padding: 20px;
+  overflow: auto;
+  line-height: 1.7;
+  font-size: 14px;
+}
+.mdDocument textarea {
+  background: #f8f9fd;
+  font-family: ui-monospace, monospace;
+}
+.mdDocument > header,
+.mdDocument > footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 62px;
+  padding: 12px 20px;
+}
+.noticeChat {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 90;
+  display: flex;
+  background: white;
+  box-shadow: 0 6px 40px #1b244627;
+  border-radius: 14px;
+  padding: 5px;
+  border: 1px solid #dcdff1;
+}
+.noticeChat button {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding: 10px;
+  color: #6046cb;
+}
+.noticeChat.priority button:first-child {
+  color: #b95510;
+}
+.noticeChat small {
+  display: block;
+  margin-top: 3px;
+  color: #737f93;
+}
+.noticeChat svg {
+  width: 19px;
+}
+@media (max-width: 1140px) {
+  .compose .chatToolbar small {
+    display: none;
+  }
+  .chatToolbar button {
+    padding: 1px 4px;
+  }
+  .compose .chatToolbar {
+    gap: 3px;
+  }
+}
+:is(.chatMarkdown, .chatInput .tiptap) :is(td, th) {
+  min-width: 75px;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.chatMarkdown {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.chatMarkdown .expandMarkdown {
+  font-size: 12px;
+  text-decoration: underline;
+  color: inherit;
+  padding: 8px 0;
+}
+.latestChat {
+  align-self: center;
+  font-size: 12px;
+  padding: 5px 10px;
+}
+.chatToolbar button {
+  flex-shrink: 0;
+}
+.chatMatches > div {
+  min-width: 0;
+  overflow: hidden;
+}
