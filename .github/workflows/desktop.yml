@@ -18,11 +18,11 @@ jobs:
             key: windows-x86
             targets: i686-pc-windows-msvc
             test_target: i686-pc-windows-msvc
-          - name: macOS Universal
-            os: macos-15-intel
-            key: macos-universal
-            targets: aarch64-apple-darwin x86_64-apple-darwin
-            test_target: x86_64-apple-darwin
+          - name: macOS Apple Silicon
+            os: macos-15
+            key: macos-arm64
+            targets: aarch64-apple-darwin
+            test_target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     env:
@@ -64,14 +64,14 @@ jobs:
         run: |
           npm run tauri -- build --target i686-pc-windows-msvc --bundles nsis --ci -- --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build and verify both Mac architectures
+      - name: Build and verify the Apple Silicon app
         if: runner.os == 'macOS'
         run: |
-          npm run tauri -- build --target universal-apple-darwin --bundles app --ci -- --locked
+          npm run package -- --ci -- --locked
           bash scripts/deliver-mac.sh mac-output
           mkdir artifacts
           version=$(node -p "require('./package.json').version")
-          cp mac-output/*.zip "artifacts/ChangjiStudio-$version-macOS-Universal.zip"
+          cp mac-output/*.zip "artifacts/ChangjiStudio-$version-macOS-arm64.zip"
       - name: Test SQLite, LAN collaboration and native file clipboard
         env:
           CHANGJI_TEST_CLIPBOARD: '1'
@@ -109,8 +109,8 @@ jobs:
         run: |
           cd files
           base="ChangjiStudio-${TAG#v}"
-          test -s "$base-macOS-Universal.zip"
+          test -s "$base-macOS-arm64.zip"
           test -s "$base-Windows-x86-Setup.exe"
           test -s "$base-Windows-x86-Portable.zip"
           sha256sum -- *.exe *.zip > SHA256SUMS.txt
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "场记统筹 $TAG" --notes "Windows x86（32 位）安装版和免安装版，以及 macOS 通用版。未做 Windows 代码签名或 Apple 公证。" ./*.exe ./*.zip SHA256SUMS.txt
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "场记统筹 $TAG" --notes "Windows x86（32 位）安装版和免安装版，以及 macOS Apple Silicon 版。未做 Windows 代码签名或 Apple 公证。" ./*.exe ./*.zip SHA256SUMS.txt

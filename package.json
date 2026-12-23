@@ -8,8 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "test": "tsx --test tests/*.test.ts",
-    "package": "tauri build --bundles app",
-    "universal": "tauri build --target universal-apple-darwin --bundles app",
+    "package": "tauri build --target aarch64-apple-darwin --bundles app",
     "test:ui": "npm run build && node tests/workflow.mjs && node tests/members.mjs && node tests/operations.mjs && node tests/lan.mjs"
   },
   "dependencies": {

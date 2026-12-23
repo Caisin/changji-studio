@@ -7,7 +7,7 @@
 ## 支持的平台
 
 - Windows x86（32 位）提供安装程序和免安装 ZIP。建议使用安装程序。免安装版请先解压整个目录，需有 Microsoft Edge WebView2 运行时。
-- macOS 通用 ZIP 包含 Apple Silicon 和 Intel 两种架构。解压后打开场记统筹.app。
+- macOS ZIP 仅适用于 Apple Silicon（M 系列）Mac。解压后打开场记统筹.app。
 - 仅推送与 package.json 一致的三段式版本标签（如 `v1.4.0`）时打包。普通分支推送不触发构建，未启用手动运行。Windows 与 Mac 两端通过验证后自动创建 GitHub Release。
 
 ## 工作室与协作项目
@@ -133,7 +133,7 @@ Toasty 在 `lan.sqlite3` 中保存设备配置，在 `project-access.sqlite3` �
 - Excel 只包含清单和文件名。完整交接请用「创建备份」，保留生成的整个文件夹，恢复时选择其中的 `场记备份.json`。恢复前检查清单和关联文件。恢复会在应用数据目录新建独立副本，保留旧目录和恢复前的数据库。备份不加密，请妥善保管。
 - 应用在首次正式保存、删除前及距上次快照满 10 分钟后的下一次启动或保存时自动备份，保留最近 7 份。「数据管理」或启动错误页可以从快照或完整备份恢复。快照保存在本机，另需定期做异盘备份。
 - 「数据管理 → 导入清单」可导入本版 Excel 或原版 Electron 1.17 的 state.json。先检查预览中的重名、缺编号和日期冲突。已有编号跳过，原文件名写到备注，剧本实体需另外导入。详见[导入范围和校验规则](docs/功能复查.md)。
-- 工作室默认离线，授权成员可通过局域网回报个人进度。编辑发生冲突时需刷新。macOS 通用包在 Apple Silicon 上验证，Intel 仅核验构建和架构。建议使用带近期 WebKit 的 macOS。
+- 工作室默认离线，授权成员可通过局域网回报个人进度。编辑发生冲突时需刷新。macOS 仅发布 arm64 版。建议使用带近期 WebKit 的 macOS。
 
 ## 开发与验证
 
@@ -145,11 +145,10 @@ Toasty 在 `lan.sqlite3` 中保存设备配置，在 `project-access.sqlite3` �
 | `npm test` | 成员转交、派单、Excel 回读、导入与周统计测试 |
 | `npm run test:ui` | 使用本机 Chrome 和隔离的浏览器存储验证主要操作 |
 | `cargo test --release --locked --manifest-path src-tauri/Cargo.toml` | 临时目录中的磁盘操作和状态校验测试 |
-| `npm run package` | 打包当前 Mac 架构 |
-| `npm run universal` | 需要 Rust 的 aarch64-apple-darwin 和 x86_64-apple-darwin 两个目标，生成通用 .app |
+| `npm run package` | 需要 Rust 的 aarch64-apple-darwin 目标，生成 Apple Silicon 版 .app |
 
 可运行 `./node_modules/.bin/tsx scripts/bench-workbook.ts` 检查合成大表的导出耗时。运行 UI 测试后可使用装有 openpyxl 的 Python 运行 `python3 scripts/check-export.py`。
 
 浏览器预览仅供界面开发，文件选择、目录管理和完整备份使用 Tauri 桌面端。
 
-本机安装了 Chrome 时也可在构建后运行 `node scripts/preview.mjs` 校验两种尺寸及日历布局。通用构建完成后，`bash scripts/deliver-mac.sh <新目录>` 会打包、回解并检查架构、资源和签名。
+本机安装了 Chrome 时也可在构建后运行 `node scripts/preview.mjs` 校验两种尺寸及日历布局。Apple Silicon 构建完成后，`bash scripts/deliver-mac.sh <新目录>` 会打包、回解并检查架构、资源和签名。
