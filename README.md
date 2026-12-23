@@ -8,7 +8,7 @@
 
 - Windows x86（32 位）提供安装程序和免安装 ZIP。建议使用安装程序。免安装版请先解压整个目录，需有 Microsoft Edge WebView2 运行时。
 - macOS 通用 ZIP 包含 Apple Silicon 和 Intel 两种架构。解压后打开场记统筹.app。
-- 工作流在 main 分支收到推送时并行构建两种平台，也可以手动运行。如果 Mac 运行器长时间排队，可在 Actions → Desktop packages → Run workflow 中切换 Intel 或 Apple Silicon 构建机，两种机型都产出通用包。发布与 package.json 版本对应的 v 开头标签时，工作流会在两端通过验证后创建 GitHub Release。
+- 仅推送与 package.json 一致的三段式版本标签（如 `v1.4.0`）时打包。普通分支推送不触发构建，未启用手动运行。Windows 与 Mac 两端通过验证后自动创建 GitHub Release。
 
 ## 局域网协作
 
