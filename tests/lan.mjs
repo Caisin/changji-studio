@@ -318,6 +318,11 @@ try {
   assert.deepEqual(await p.locator('.memberStats b').allTextContents(), ['1', '8', '1', '0'])
   assert.equal(await p.getByText('我的本机项目').count(), 0)
   assert.equal(await p.getByText('工作室设置').count(), 0)
+  assert.equal(
+    await p.getByRole('button', { name: /删除剧本|剧本回收站|恢复到剧本池|确认删除/ }).count(),
+    0,
+  )
+  assert.equal(await p.locator('.poolRemove').count(), 0)
   assert.equal(await p.getByText('备注与授权').count(), 0)
   assert.equal(await p.locator('.sharedProject').count(), 1)
   assert.ok(

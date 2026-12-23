@@ -29,6 +29,7 @@ export type Project = {
   files: FileInfo[]
   art: number
   previous?: Stage
+  deletedAt?: string
 }
 export type Member = { capacity?: number; id: string; name: string; group: string }
 export type Task = {
@@ -489,6 +490,29 @@ export function identify(name: string, db: DB, now = today()) {
     chief: fields.match(/(?:主编|接)[：: ]*([\p{L}·]{1,12})/u)?.[1] || '',
   }
 }
+// Retain the original stage and document paths. Recovering a project never needs
+// to recreate files, task IDs, import hashes or project grants.
+export function recycleProject(db: DB, id: string, restore = false) {
+  const project = db.projects.find((p) => p.id === id)
+  if (!project || !['pool', 'discard'].includes(project.stage))
+    throw Error('只能删除剧本池或退回箱中的剧本')
+  if (restore) {
+    if (!project.deletedAt) throw Error('剧本不在回收站')
+    delete project.deletedAt
+  } else {
+    if (project.deletedAt) throw Error('剧本已在回收站')
+    project.deletedAt = new Date().toISOString()
+  }
+}
+export function visibleWorkspace(db: DB): DB {
+  const removed = new Set(db.projects.filter((p) => p.deletedAt).map((p) => p.id))
+  if (!removed.size) return db
+  return {
+    ...db,
+    projects: db.projects.filter((p) => !p.deletedAt),
+    tasks: db.tasks.filter((t) => !removed.has(t.pid)),
+  }
+}
 export function importFiles(db: DB, files: Source[]) {
   let count = 0,
     assigned = 0,
@@ -497,6 +521,7 @@ export function importFiles(db: DB, files: Source[]) {
     if (db.seen.includes(f.hash)) continue
     const info = identify(f.name, db)
     let p = db.projects.find((p) => info.code && projectCode(p.code) === info.code)
+    if (p?.deletedAt) continue
     if (!p) {
       p = { ...blank(), title: info.title, code: info.code, episodes: info.episodes || 1 }
       db.projects.unshift(p)
@@ -544,7 +569,8 @@ export function weekTotal(db: DB, day: string) {
     .filter((p) => ['film', 'done'].includes(p.stage) && p.film >= mon && p.film <= add(mon, 6))
     .reduce((n, p) => n + p.episodes, 0)
 }
-export function csv(db: DB) {
+export function csv(source: DB) {
+  const db = visibleWorkspace(source)
   const rows = [
     [
       '编号',
@@ -650,7 +676,9 @@ export function workload(db: DB, member: Member, day: string) {
   const week = monday(day),
     end = add(week, 6)
   const stagesById = new Map(db.projects.map((p) => [p.id, p]))
-  const list = db.tasks.filter((t) => participants(t).includes(member.id))
+  const list = db.tasks.filter(
+    (t) => !stagesById.get(t.pid)?.deletedAt && participants(t).includes(member.id),
+  )
   const open = list.filter((t) => !t.done && !paused(stagesById.get(t.pid)!))
   const busy = open.filter((t) => t.day <= end && (t.end || t.day) >= week)
   const used = busy.reduce((n, t) => {
@@ -761,6 +789,7 @@ export function canUndo(db: DB, l: Journal) {
       const v = db.tasks.find((t) => t.id === after.id)
       return (
         v &&
+        !db.projects.some((p) => p.id === v.pid && p.deletedAt) &&
         taskKey(v) === taskKey(after) &&
         (isPending(before.group) || db.groups.some((g) => g.id === before.group)) &&
         participants(before).every((id) =>

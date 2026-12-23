@@ -657,6 +657,45 @@ mod tests {
         s.root.join(index(&s.db).unwrap().values().next().unwrap())
     }
     #[test]
+    fn recycled_pool_project_survives_reopen_and_keeps_both_files() -> Result<()> {
+        let (_home, mut store, mut db, src) = fixture()?;
+        db["seen"] = json!([db["projects"][0]["files"][0]["hash"]]);
+        db["tasks"] = json!([{"id":"t1","pid":"p1","day":"2026-02-09","group":"a0","done":false,"notes":"保留美术任务"}]);
+        store.commit(db, None, None)?;
+        let saved = store.load()?;
+        let managed = path(&saved);
+        let mut changed = saved.db.clone();
+        changed["projects"][0]["deletedAt"] = json!("2026-01-02T01:02:03.000Z");
+        let mut invalid = changed.clone();
+        invalid["projects"][0]["stage"] = json!("active");
+        invalid["projects"][0]["dir"] = json!("d0");
+        assert!(store.commit(invalid, None, None).is_err());
+        store.commit(changed, None, None)?;
+        let mut reopened = Store {
+            home: store.home.clone(),
+            pending: HashMap::new(),
+        };
+        let mut removed = reopened.load()?.db;
+        assert_eq!(
+            removed["projects"][0]["deletedAt"],
+            "2026-01-02T01:02:03.000Z"
+        );
+        assert!(managed.is_file());
+        removed["projects"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("deletedAt");
+        reopened.commit(removed, None, None)?;
+        let restored = reopened.load()?;
+        for key in ["projects", "tasks", "seen"] {
+            assert_eq!(restored.db[key], saved.db[key]);
+        }
+        assert_eq!(managed, path(&restored));
+        assert_eq!(fs::read_to_string(managed)?, "原稿");
+        assert_eq!(fs::read_to_string(src)?, "原稿");
+        Ok(())
+    }
+    #[test]
     fn import_move_reassign_migrate_backup_and_restore() -> Result<()> {
         let (tmp, mut store, data, src) = fixture()?;
         store.commit(data.clone(), None, None)?;

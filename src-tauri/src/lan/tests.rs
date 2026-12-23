@@ -137,6 +137,7 @@ fn loopback_share_transfer_and_scoped_tasks() -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     a.test_port
         .store(listener.local_addr()?.port() as usize, SeqCst);
+    let listener_addr = listener.local_addr()?;
     listener.set_nonblocking(true)?;
     let server = b.clone();
     let handle = thread::spawn(move || {
@@ -242,6 +243,41 @@ fn loopback_share_transfer_and_scoped_tasks() -> Result<()> {
     assert_eq!(result["title"], "长河");
     assert_eq!(a.status()["hosts"][0]["id"], *id);
     assert!(other.status()["hosts"].as_array().unwrap().is_empty());
+    // Even an authenticated collaborator with file write permission cannot
+    // delete or restore scripts. The owner can pause an existing invitation.
+    for op in ["delete_project", "restore_project"] {
+        let mut channel = Channel::start(TcpStream::connect(listener_addr)?, &a.key, true)?;
+        channel.send(json!({"op":op,"pid":"p1","path":[]}))?;
+        assert!(channel
+            .recv()
+            .unwrap_err()
+            .to_string()
+            .contains("协作者无权"));
+    }
+    let mut owner = store.load()?.db;
+    let original = owner["projects"][0].clone();
+    owner["projects"][0]["stage"] = json!("pool");
+    owner["projects"][0]["dir"] = json!("");
+    owner["projects"][0]["deletedAt"] = json!("2026-01-02T01:02:03Z");
+    store.commit(owner, None, None)?;
+    assert!(a.action("tasks", payload.clone(), vec![]).is_err());
+    assert!(other.action("join", accept.clone(), vec![]).is_err());
+    assert!(b
+        .action("add_members", json!({"pid":"p1","members":["m1"]}), vec![])
+        .is_err());
+    let mut owner = store.load()?.db;
+    owner["projects"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("deletedAt");
+    store.commit(owner, None, None)?;
+    assert_eq!(
+        a.action("tasks", payload.clone(), vec![])?["projects"][0]["stage"],
+        "pool"
+    );
+    let mut owner = store.load()?.db;
+    owner["projects"][0] = original;
+    store.commit(owner, None, None)?;
     let known = other.action("probe", json!({"ip":"127.0.0.1"}), vec![])?;
     assert_eq!(known["tasks"], true);
     assert_eq!(other.status()["hosts"][0]["id"], *id);

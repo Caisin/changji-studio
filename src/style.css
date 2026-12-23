@@ -1659,3 +1659,40 @@ td .person {
 .weekly-person summary small {
   color: var(--dim);
 }
+.poolTrash {
+  margin-left: auto;
+  margin-right: 10px;
+}
+td .poolRemove {
+  display: inline-flex;
+  gap: 4px;
+  padding: 6px;
+  vertical-align: middle;
+  border-radius: 6px;
+}
+.poolRemove:hover {
+  background: #fff0f1;
+}
+.poolRemove svg {
+  width: 14px;
+  height: 14px;
+}
+.btn.confirmRemoval {
+  color: #fff;
+  background: #cc394b;
+  border-color: #cc394b;
+}
+.btn.confirmRemoval:hover {
+  background: #b5293b;
+  color: white;
+}
+.recycleHint {
+  padding: 16px 20px;
+}
+tbody tr.recycledRow {
+  cursor: default;
+}
+.recycledRow .lite svg {
+  width: 14px;
+  height: 14px;
+}

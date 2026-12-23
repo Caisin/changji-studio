@@ -37,6 +37,8 @@ struct Project {
     #[serde(rename = "formerDirector")]
     former_director: Option<String>,
     stage: String,
+    #[serde(rename = "deletedAt")]
+    deleted_at: Option<String>,
     start: String,
     original: String,
     locked: bool,
@@ -113,6 +115,13 @@ pub fn check(db: &Value) -> Result<()> {
     }
     let valid = |day: &str| chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok();
     for p in &ws.projects {
+        if let Some(at) = &p.deleted_at {
+            ensure!(
+                matches!(p.stage.as_str(), "pool" | "discard")
+                    && chrono::DateTime::parse_from_rfc3339(at).is_ok(),
+                "剧本回收站状态无效"
+            );
+        }
         ensure!(
             !p.title.trim().is_empty()
                 && p.episodes > 0

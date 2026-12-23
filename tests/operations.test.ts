@@ -2,6 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   blank,
+  recycleProject,
+  csv,
+  importFiles,
   empty,
   move,
   saveMember,
@@ -161,4 +164,38 @@ test('Excel 导出回读时保留地区前缀和前导零，旧式分隔符不�
     '海外AIGC001',
   ])
   assert.equal((await readLedger(db, file)).db.projects.length, 3)
+})
+
+test('剧本可恢复删除：编号、任务和文件保留，统计、导出和自动导入排除已删除项', async () => {
+  const { db, p, x, t } = setup()
+  assert.throws(() => recycleProject(db, p.id))
+  move(p, 'pool')
+  t.done = true
+  const doc = { name: 'AIGC801《新月》.docx', id: 'doc1', hash: 'doc1' }
+  importFiles(db, [doc])
+  db.projects.push({ ...blank(), code: '海外AIGC801', title: '另一个项目' })
+  const original = structuredClone(db)
+  recycleProject(db, p.id)
+  assert.throws(() => recycleProject(db, p.id))
+  assert.equal(workload(db, x, t.day).done, 0)
+  assert.equal(
+    importFiles(db, [doc, { ...doc, id: 'doc2', hash: 'doc2', name: 'AIGC801导演一组《新月》.pdf' }])
+      .count,
+    0,
+  )
+  assert.ok(!csv(db).includes('新月'))
+  const result = await readLedger(empty(), new File([await excelBytes(db)], '清单.xlsx'))
+  assert.deepEqual(
+    result.db.projects.map((p) => p.title),
+    ['另一个项目'],
+  )
+  assert.equal(result.db.tasks.length, 0)
+  recycleProject(db, p.id, true)
+  assert.deepEqual(db, original)
+  assert.equal(workload(db, x, t.day).done, 1)
+  move(p, 'discard')
+  const returned = structuredClone(db)
+  recycleProject(db, p.id)
+  recycleProject(db, p.id, true)
+  assert.deepEqual(db, returned)
 })

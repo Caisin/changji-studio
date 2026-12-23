@@ -3,6 +3,7 @@ import ExcelJS from 'exceljs'
 import {
   type DB,
   projectCode,
+  visibleWorkspace,
   groupName,
   ownerName,
   stages,
@@ -19,7 +20,8 @@ import {
 type Cell = string | number | Date | null
 const day = (iso: string) => (iso ? new Date(iso + 'T00:00:00Z') : null)
 
-export async function excelBytes(db: DB) {
+export async function excelBytes(source: DB) {
+  const db = visibleWorkspace(source)
   const wb = new ExcelJS.Workbook()
   wb.creator = '场记统筹'
   const makeSheet = (

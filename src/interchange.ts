@@ -218,6 +218,10 @@ export function preview(db: DB, bundle: Bundle): Preview {
     }
     const current = b.projects.find((p) => code && projectCode(p.code) === code)
     if (current) {
+      if (current.deletedAt) {
+        warnings.push(code + ' 在剧本回收站，请先恢复后再导入')
+        continue
+      }
       warnings.push('跳过已存在编号 ' + code + ' · ' + title + '，保留《' + current.title + '》及其排期')
       continue
     }

@@ -72,6 +72,7 @@ import {
   type GroupKind,
   groups,
   importFiles,
+  recycleProject,
   jump,
   left,
   monday,
@@ -121,6 +122,7 @@ const pages = {
   film: '交片日历',
   done: '完成结项',
   discard: '退回箱',
+  recycled: '剧本回收站',
   logs: '操作日志',
   settings: '工作室设置',
   data: '数据管理',
@@ -137,6 +139,7 @@ const icons: Record<Page, LucideIcon> = {
   film: CalendarCheck,
   done: Archive,
   discard: ArchiveRestore,
+  recycled: Trash2,
   logs: History,
   settings: Settings2,
   data: Database,
@@ -162,6 +165,7 @@ type Editor =
   | { type: 'removeMember'; id: string; target: string }
   | { type: 'task'; t: Task; newStep?: boolean }
   | { type: 'import'; preview: Preview; source: string }
+  | { type: 'recycle'; id: string; previous: Editor | null }
   | { type: 'confirm'; title: string; body: string; act: () => void }
 type Filter = 'all' | 'soon' | 'late' | 'urgent'
 const colors = ['#7356e8', '#2386ca', '#1b9b79', '#d58924', '#da5363']
@@ -324,7 +328,10 @@ function App() {
         edit(nextEditor)
         if (
           clip &&
-          participants(clip).some((id) => !b.members.some((m) => m.id === id && m.group === clip.group))
+          (b.projects.some((p) => p.id === clip.pid && p.deletedAt) ||
+            participants(clip).some(
+              (id) => !b.members.some((m) => m.id === id && m.group === clip.group),
+            ))
         )
           setClip(null)
         setMenu('')
@@ -361,10 +368,21 @@ function App() {
         lines: string[] = []
       const codes = new Map(b.projects.filter((p) => p.code).map((p) => [projectCode(p.code), p]))
       const titles = new Set(b.projects.map((p) => p.title))
+      const inTrash = new Set(
+        b.projects.filter((p) => p.deletedAt).flatMap((p) => p.files.map((f) => f.hash)),
+      )
       for (const file of batch.files) {
+        if (inTrash.has(file.hash)) {
+          warnings.push(file.name + ' 在剧本回收站，请先恢复')
+          continue
+        }
         if (b.seen.includes(file.hash)) continue
         const i = identify(file.name, b)
         const old = codes.get(i.code)
+        if (old?.deletedAt) {
+          warnings.push(i.code + ' 在剧本回收站，请先恢复后再导入')
+          continue
+        }
         if (!i.code) warnings.push(file.name + ' 缺少编号')
         if (!i.date) warnings.push(file.name + ' 无有效日期，新项目暂用今天')
         if (!old && titles.has(i.title)) warnings.push(i.title + ' 与其他项目同名，将单独新增')
@@ -380,6 +398,7 @@ function App() {
       if (!r.count) {
         if (refresh) apply(v)
         if (auto) return
+        if (warnings.length) return toast(warnings[0])
         toast(
           refresh
             ? '已刷新 · 缺失文件 ' + v.missing.length + ' 个'
@@ -514,7 +533,10 @@ function App() {
       window.clearInterval(id)
     }
   }, [ready, watch, example, root, editor, memberMode])
-  const all = db.projects
+  const recycled = db.projects
+    .filter((p) => p.deletedAt)
+    .sort((a, b) => b.deletedAt!.localeCompare(a.deletedAt!))
+  const all = db.projects.filter((p) => !p.deletedAt)
   const inStage = (s: Stage) => all.filter((p) => p.stage === s)
   const active = inStage('active').sort((a, b) => a.start.localeCompare(b.start)),
     pool = inStage('pool'),
@@ -538,7 +560,7 @@ function App() {
   const films = delivered.filter((p) => !p.hidden)
   const query = search.toLowerCase().trim()
   const results = query
-    ? all.filter((p) =>
+    ? (page === 'recycled' ? recycled : all).filter((p) =>
         [
           p.code,
           p.title,
@@ -713,6 +735,20 @@ function App() {
                   <Chip p={p} />
                 </td>
                 <td>
+                  {p.stage === 'pool' && !compact && (
+                    <button
+                      type="button"
+                      className="danger poolRemove"
+                      title={'删除《' + p.title + '》'}
+                      onClick={(ev) => {
+                        ev.stopPropagation()
+                        edit({ type: 'recycle', id: p.id, previous: null })
+                      }}
+                    >
+                      <Trash2 />
+                      删除
+                    </button>
+                  )}
                   <button title="项目详情" className="icon">
                     <ChevronRight />
                   </button>
@@ -953,6 +989,80 @@ function App() {
     )
   }
   function listPage() {
+    if (page === 'recycled') {
+      const rows = query ? results : recycled
+      return (
+        <>
+          <div className="heading">
+            <h1>
+              剧本回收站 <small>{rows.length} 部</small>
+            </h1>
+            <button className="btn" onClick={() => go('pool')}>
+              返回剧本池
+            </button>
+          </div>
+          <section className="card">
+            <p className="recycleHint">
+              剧本和任务会一直保留。恢复后回到原来的列表，已有的项目授权重新生效。
+            </p>
+            {rows.length ? (
+              <div className="tableWrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>剧目名称</th>
+                      <th>原位置</th>
+                      <th>删除时间</th>
+                      <th>文件 / 任务</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((p) => (
+                      <tr key={p.id} className="recycledRow">
+                        <td>
+                          <div className="titleCell">
+                            <Poster n={p.art} />
+                            <div>
+                              <strong>{p.title}</strong>
+                              <small>{p.code || '未编号'}</small>
+                            </div>
+                          </div>
+                        </td>
+                        <td>{stages[p.stage]}</td>
+                        <td>{new Date(p.deletedAt!).toLocaleString('zh-CN', { hour12: false })}</td>
+                        <td>
+                          {p.files.length} 份 / {tasks(p).length} 条
+                        </td>
+                        <td>
+                          <button
+                            className="lite"
+                            disabled={busy}
+                            onClick={() =>
+                              commit('已恢复到' + stages[p.stage] + ' · ' + p.title, (b) =>
+                                recycleProject(b, p.id, true),
+                              )
+                            }
+                          >
+                            <ArchiveRestore />
+                            恢复到{stages[p.stage]}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="empty">
+                <Trash2 />
+                <b>{query ? '没有匹配的已删除剧本' : '剧本回收站为空'}</b>
+              </div>
+            )}
+          </section>
+        </>
+      )
+    }
     const items = query
       ? results
       : page === 'active'
@@ -964,6 +1074,12 @@ function App() {
           <h1>
             {query ? '搜索结果' : pages[page]} <small>{items.length} 部</small>
           </h1>
+          {!query && page === 'pool' && (
+            <button className="btn poolTrash" onClick={() => go('recycled')}>
+              <Trash2 />
+              剧本回收站{recycled.length ? ' · ' + recycled.length : ''}
+            </button>
+          )}
           {!query && page === 'active' ? (
             seg()
           ) : (
@@ -1544,7 +1660,7 @@ function App() {
               <button
                 type="button"
                 className="btn"
-                onClick={() => edit(e.type === 'preview' ? e.previous : null)}
+                onClick={() => edit(e.type === 'preview' || e.type === 'recycle' ? e.previous : null)}
               >
                 {e.type === 'preview'
                   ? '返回修改'
@@ -1553,7 +1669,10 @@ function App() {
                     : '取消'}
               </button>
               {button && (
-                <button className="btn primary" disabled={busy}>
+                <button
+                  className={e.type === 'recycle' ? 'btn confirmRemoval' : 'btn primary'}
+                  disabled={busy}
+                >
                   {button}
                 </button>
               )}
@@ -1600,6 +1719,19 @@ function App() {
         },
         changed ? '确认导入' : '',
         true,
+      )
+    }
+    if (e.type === 'recycle') {
+      const p = find(e.id)
+      if (!p || memberMode) return null
+      return modal(
+        '删除剧本《' + p.title + '》？',
+        <p>
+          移到「剧本回收站」后，协作者将无法查看。保留 {p.files.length} 份文件和 {tasks(p).length}{' '}
+          条任务，可随时恢复到{stages[p.stage]}。
+        </p>,
+        () => commit('已移入剧本回收站 · ' + p.title, (b) => recycleProject(b, p.id)),
+        '确认删除',
       )
     }
     if (e.type === 'confirm') return modal(e.title, <p>{e.body}</p>, e.act, '确认')
@@ -2060,8 +2192,14 @@ function App() {
           ' · ' +
           next.title,
         (b) => {
-          if (next.code && b.projects.some((x) => x.id !== next.id && projectCode(x.code) === next.code))
-            throw Error('编号已被使用，请换一个编号')
+          const duplicate =
+            next.code && b.projects.find((x) => x.id !== next.id && projectCode(x.code) === next.code)
+          if (duplicate)
+            throw Error(
+              duplicate.deletedAt
+                ? '该编号在剧本回收站中，请先恢复或更换编号'
+                : '编号已被使用，请换一个编号',
+            )
           if (e.isNew) {
             next.original = next.start
             b.projects.unshift(next)
@@ -2260,22 +2398,14 @@ function App() {
       () => save(),
       p.stage === 'pool' && p.dir ? '确认分配' : '保存',
       true,
-      !e.isNew && p.stage === 'discard' && (
+      !e.isNew && ['pool', 'discard'].includes(p.stage) && (
         <button
           type="button"
           className="danger"
-          onClick={() =>
-            confirm('删除项目记录？', '将移除项目与相关任务，磁盘上的文件会保留。', () =>
-              commit('删除项目 · ' + p.title, (b) => {
-                b.projects = b.projects.filter((x) => x.id !== p.id)
-                b.tasks = b.tasks.filter((t) => t.pid !== p.id)
-                b.seen = b.seen.filter((h) => !p.files.some((f) => f.hash === h))
-              }),
-            )
-          }
+          onClick={() => edit({ type: 'recycle', id: p.id, previous: e })}
         >
           <Trash2 />
-          删除记录
+          删除剧本
         </button>
       ),
     )
@@ -2369,6 +2499,7 @@ function App() {
           {nav('film')}
           {nav('done')}
           {nav('discard')}
+          {nav('recycled')}
         </nav>
         <div className="bottom">
           {nav('logs')}

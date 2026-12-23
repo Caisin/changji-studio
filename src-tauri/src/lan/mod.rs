@@ -296,6 +296,14 @@ impl Lan {
         if matches!(op, "tasks" | "report") {
             return ch.send(self.board(&peer, &req, epoch)?);
         }
+        // Project lifecycle changes are local workspace operations, never LAN commands.
+        ensure!(
+            matches!(
+                op,
+                "send" | "put" | "get" | "list" | "mkdir" | "rename" | "trash"
+            ),
+            "协作者无权执行此操作"
+        );
         let path: Vec<String> = if op == "send" {
             vec![]
         } else {

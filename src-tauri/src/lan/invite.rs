@@ -60,8 +60,11 @@ fn member<'a>(db: &'a Value, id: &str) -> Option<&'a Value> {
 fn project<'a>(db: &'a Value, pid: &str) -> Result<&'a Value> {
     db["projects"]
         .as_array()
-        .and_then(|a| a.iter().find(|p| p["id"] == pid && p["stage"] != "discard"))
-        .context("项目不存在或已退回")
+        .and_then(|a| {
+            a.iter()
+                .find(|p| p["id"] == pid && p["stage"] != "discard" && p["deletedAt"].is_null())
+        })
+        .context("项目不存在、已退回或已删除")
 }
 pub fn parse(link: &str) -> Result<(&str, Ipv4Addr, &str)> {
     let mut parts = link
@@ -328,7 +331,7 @@ impl Lan {
             let Some(mids) = grants.get(pid) else {
                 continue;
             };
-            if p["stage"] == "discard" {
+            if p["stage"] == "discard" || !p["deletedAt"].is_null() {
                 continue;
             }
             episodes += p["episodes"].as_u64().unwrap_or(0);
