@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { DB } from './model'
+import { groupName, projectCode, stages, type DB, type Project } from './model'
+import { Check, Search, X, RefreshCw, SlidersHorizontal } from 'lucide-react'
+import type { Status } from './lanApi'
 import { command } from './lanApi'
 import './rights.css'
 
@@ -58,7 +60,9 @@ export function RightsEditor({
   busy,
   save,
   cancel,
+  count,
 }: {
+  count?: number
   name: string
   rights: Rights
   busy: boolean
@@ -86,6 +90,7 @@ export function RightsEditor({
           <button
             type="button"
             key={label}
+            disabled={busy}
             aria-pressed={rightsLabel(draft) === label}
             className="lite"
             onClick={() => set(r)}
@@ -97,21 +102,27 @@ export function RightsEditor({
       <div className="rightsOptions">
         {keys.map((k) => (
           <label key={k}>
-            <input type="checkbox" checked={draft[k]} onChange={(e) => toggle(k, e.target.checked)} />
+            <input
+              type="checkbox"
+              disabled={busy}
+              checked={draft[k]}
+              onChange={(e) => toggle(k, e.target.checked)}
+            />
             {labels[k]}
           </label>
         ))}
       </div>
       <p>
-        仅对当前项目生效。已关联的设备共用该成员权限。派单可使用工作室人员名单，调整分工、工时和任务进度。删除、恢复和授权始终由管理员操作。
+        {count ? '统一覆盖所选项目的权限。' : '仅对当前项目生效。'}
+        已关联的设备共用该成员权限。派单可使用工作室人员名单，调整分工、工时和任务进度。删除、恢复和授权始终由管理员操作。
       </p>
       <div className="lanLine">
         <div className="spacer" />
-        <button type="button" className="lite" onClick={cancel}>
+        <button type="button" className="lite" disabled={busy} onClick={cancel}>
           取消修改
         </button>
         <button type="button" className="btn primary" disabled={busy} onClick={() => save(draft)}>
-          保存权限
+          {count ? '确认应用到 ' + count + ' 个项目' : '保存权限'}
         </button>
       </div>
     </div>
@@ -216,4 +227,315 @@ export function useSharedWorkspace(id: string, editing: boolean) {
     return view.db
   }
   return { data, conflict, error, refresh, save, exportDb }
+}
+
+type MemberScope = Record<string, Rights>
+type BatchProps = { db: DB; projects: Project[]; status?: Status; toast: (message: string) => void }
+export function BatchPermissions({ db, projects, status, toast }: BatchProps) {
+  const [person, choose] = useState('')
+  const [query, search] = useState('')
+  const member = db.members.find((m) => m.id === person) ?? db.members[0]
+  const visible = db.members.filter((m) =>
+    (groupName(db, m.group) + m.name).toLowerCase().includes(query.trim().toLowerCase()),
+  )
+  if (!member) return <div className="card empty">请先在工作室设置中添加资产组或剪辑组成员。</div>
+  if (!projects.length) return <div className="card empty">请先创建项目，再分配成员权限。</div>
+  return (
+    <>
+      <p className="intro">选择一位成员，勾选项目后统一设置权限。离线成员也可以提前分配。</p>
+      <div className="batchRights">
+        <section className="card">
+          <div className="batchHeader">
+            <h2>选择成员</h2>
+            <small>{db.members.length} 人</small>
+          </div>
+          <label className="batchSearch">
+            <Search />
+            <input
+              type="search"
+              aria-label="搜索成员或小组"
+              placeholder="搜索成员或小组"
+              value={query}
+              onChange={(e) => search(e.target.value)}
+            />
+          </label>
+          <div className="batchPeople">
+            {visible.map((m) => {
+              const linked = status?.peers.filter((p) => p.grant?.member === m.id) ?? []
+              const online = linked.some((p) => p.ip) && status?.online
+              return (
+                <button key={m.id} aria-pressed={m.id === member.id} onClick={() => choose(m.id)}>
+                  <span className="batchAvatar">{Array.from(m.name)[0]}</span>
+                  <span>
+                    <b>{m.name}</b>
+                    <small>{groupName(db, m.group)}</small>
+                  </span>
+                  <small className={online ? 'green' : ''}>
+                    {online ? '在线' : linked.length ? '离线' : '待关联'}
+                  </small>
+                </button>
+              )
+            })}
+            {!visible.length && <p className="batchEmpty">没有匹配的成员</p>}
+          </div>
+        </section>
+        <BatchProjects
+          key={member.id}
+          mid={member.id}
+          name={groupName(db, member.group) + ' · ' + member.name}
+          projects={projects}
+          toast={toast}
+        />
+      </div>
+    </>
+  )
+}
+
+function BatchProjects({
+  mid,
+  name,
+  projects,
+  toast,
+}: {
+  mid: string
+  name: string
+  projects: Project[]
+  toast: BatchProps['toast']
+}) {
+  const [current, setCurrent] = useState<MemberScope>()
+  const [query, search] = useState('')
+  const [filter, setFilter] = useState('all')
+  const [picked, select] = useState<Set<string>>(new Set())
+  const [err, fail] = useState('')
+  const [busy, working] = useState(false)
+  const [review, preview] = useState(false)
+  const modal = useRef<HTMLDialogElement>(null)
+  const all = useRef<HTMLInputElement>(null)
+  const [refresh, reload] = useState(0)
+  const keyword = query.trim().toLowerCase()
+  const selected = projects.filter((p) => picked.has(p.id))
+  const visible = projects.filter(
+    (p) =>
+      (filter === 'all' ||
+        (filter === 'assigned'
+          ? !!current?.[p.id]
+          : filter === 'picked'
+            ? picked.has(p.id)
+            : !current?.[p.id])) &&
+      [p.title, p.code, projectCode(p.code), stages[p.stage]].some((t) =>
+        t.toLowerCase().includes(keyword),
+      ),
+  )
+  const checked = visible.filter((p) => picked.has(p.id)).length
+  const added = selected.filter((p) => !current?.[p.id]).length
+  const first = current?.[selected[0]?.id] ?? participant
+  const mixed = selected.some((p) => keys.some((k) => (current?.[p.id] ?? participant)[k] !== first[k]))
+  useEffect(() => {
+    let live = true
+    setCurrent(undefined)
+    fail('')
+    select(new Set())
+    command<MemberScope>('member_rights', { member: mid })
+      .then((rows) => {
+        if (live) setCurrent(rows)
+      })
+      .catch((e) => {
+        if (live) fail(String(e))
+      })
+    return () => {
+      live = false
+    }
+  }, [mid, refresh])
+  useEffect(() => {
+    if (all.current) all.current.indeterminate = checked > 0 && checked < visible.length
+  }, [checked, visible.length, current])
+  useEffect(() => {
+    if (review) modal.current?.showModal()
+    else modal.current?.close()
+  }, [review])
+  function toggle(items: Project[], on: boolean) {
+    const next = new Set(picked)
+    items.forEach((p) => (on ? next.add(p.id) : next.delete(p.id)))
+    select(next)
+  }
+  async function save(rights: Rights) {
+    if (busy || !current || !selected.length) return
+    working(true)
+    try {
+      const rows = await command<MemberScope>('batch_rights', {
+        member: mid,
+        projects: selected.map((p) => ({ id: p.id, before: current[p.id] ?? null })),
+        rights,
+      })
+      setCurrent(rows)
+      preview(false)
+      select(new Set())
+      if (filter !== 'all') setFilter('all')
+      toast('已为' + name + '设置 ' + selected.length + ' 个项目的权限')
+    } catch (e) {
+      preview(false)
+      fail(String(e))
+    } finally {
+      working(false)
+    }
+  }
+  return (
+    <section className="card batchScope">
+      <div className="batchHeader">
+        <h2>{name}</h2>
+        {current && (
+          <small>
+            已加入 {projects.filter((p) => current[p.id]).length} / {projects.length} 个项目
+          </small>
+        )}
+        <button
+          className="icon"
+          title="刷新成员权限并清空勾选"
+          onClick={() => reload((n) => n + 1)}
+          disabled={busy}
+        >
+          <RefreshCw />
+        </button>
+      </div>
+      <div className="batchTools">
+        <label className="batchSearch">
+          <Search />
+          <input
+            type="search"
+            aria-label="搜索项目名称或编号"
+            placeholder="搜索项目名称或编号"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+          />
+        </label>
+        <select aria-label="筛选项目" value={filter} onChange={(e) => setFilter(e.target.value)}>
+          <option value="all">全部项目</option>
+          <option value="assigned">已加入</option>
+          <option value="new">未加入</option>
+          <option value="picked">仅看已选</option>
+        </select>
+      </div>
+      {err && (
+        <p className="batchError" role="alert">
+          {err}
+          <button className="lite" onClick={() => reload((n) => n + 1)}>
+            刷新重选
+          </button>
+        </p>
+      )}
+      <div className="batchTable">
+        <label className="batchRow batchTop">
+          <input
+            ref={all}
+            aria-label="全选筛选结果"
+            type="checkbox"
+            disabled={!current || !visible.length}
+            checked={!!visible.length && checked === visible.length}
+            onChange={(e) => toggle(visible, e.target.checked)}
+          />
+          <span>全选当前结果（{visible.length}）</span>
+          <span>阶段</span>
+          <span>当前权限</span>
+        </label>
+        {!current ? (
+          !err && <p className="batchEmpty">正在读取权限…</p>
+        ) : visible.length ? (
+          visible.map((p) => {
+            const r = current[p.id]
+            return (
+              <label key={p.id} className={'batchRow' + (picked.has(p.id) ? ' picked' : '')}>
+                <input
+                  type="checkbox"
+                  checked={picked.has(p.id)}
+                  aria-label={'选择项目 ' + p.title}
+                  onChange={(e) => toggle([p], e.target.checked)}
+                />
+                <span>
+                  <b>{p.title}</b>
+                  <small>
+                    {projectCode(p.code) || '未编号'} · {p.episodes} 集
+                  </small>
+                </span>
+                <span>{stages[p.stage]}</span>
+                <span
+                  className={r ? 'assigned' : ''}
+                  title={
+                    r
+                      ? keys
+                          .filter((k) => r[k])
+                          .map((k) => labels[k])
+                          .join('、')
+                      : '保存时自动加入'
+                  }
+                >
+                  {r ? rightsLabel(r) : '未加入'}
+                </span>
+              </label>
+            )
+          })
+        ) : (
+          <p className="batchEmpty">没有匹配的项目</p>
+        )}
+      </div>
+      <div className="batchBar">
+        <b>已选 {selected.length} 个项目</b>
+        {selected.length > checked && <small>含筛选外 {selected.length - checked} 个</small>}
+        {!!selected.length && (
+          <button className="link" onClick={() => select(new Set())}>
+            清空
+          </button>
+        )}
+        <div className="spacer" />
+        <button
+          className="btn primary"
+          disabled={!selected.length || !current || busy || !!err}
+          onClick={() => preview(true)}
+        >
+          <SlidersHorizontal />
+          统一设置权限
+        </button>
+      </div>
+      <dialog
+        className="batchModal"
+        ref={modal}
+        aria-label="批量设置项目权限"
+        onCancel={(e) => {
+          e.preventDefault()
+          if (!busy) preview(false)
+        }}
+      >
+        {review && (
+          <>
+            <div className="batchHeader">
+              <h2>批量设置项目权限</h2>
+              <button className="icon" aria-label="关闭" disabled={busy} onClick={() => preview(false)}>
+                <X />
+              </button>
+            </div>
+            <p>
+              将加入 {added} 个新项目，更新 {selected.length - added}{' '}
+              个已有项目的权限。未勾选的项目保持不变。
+            </p>
+            <div className="batchReview">
+              {selected.map((p) => (
+                <span key={p.id}>
+                  <Check />
+                  {p.title} · {projectCode(p.code) || '未编号'}
+                </span>
+              ))}
+            </div>
+            {mixed && <p>所选项目当前权限不同，请核对下方将统一应用的权限。</p>}
+            <RightsEditor
+              name={name}
+              count={selected.length}
+              rights={mixed ? participant : first}
+              busy={busy}
+              cancel={() => preview(false)}
+              save={save}
+            />
+          </>
+        )}
+      </dialog>
+    </section>
+  )
 }

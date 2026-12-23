@@ -32,6 +32,7 @@ for(const asset of fs.readdirSync('dist/assets').filter(name=>/\.(css|js)$/.test
 }
 assert(binary.includes('文件校验.json'),'缺少完整备份校验')
 assert(binary.includes('lan.sqlite3'),'缺少局域网配置')
+assert(binary.includes('ON CONFLICT(id) DO UPDATE SET revoked=0') && binary.includes('成员的项目权限已变化'),'缺少成员批量授权模块')
 assert(binary.includes('studios.sqlite3'),'缺少多工作室清单')
 assert(binary.includes('studio.sqlite3'),'缺少 SQLite 存储模块')
 assert(binary.includes('无效的收件目录'),'缺少自动接收功能')

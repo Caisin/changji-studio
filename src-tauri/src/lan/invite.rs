@@ -56,6 +56,9 @@ fn now() -> i64 {
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))
 }
+fn roster_key(pid: &str, mid: &str) -> String {
+    format!("roster:{}", digest(&json!([pid, mid]).to_string()))
+}
 fn member<'a>(db: &'a Value, id: &str) -> Option<&'a Value> {
     db["members"].as_array()?.iter().find(|m| m["id"] == id)
 }
@@ -145,7 +148,7 @@ impl Access {
         Ok(token)
     }
     fn add_member(&mut self, pid: &str, mid: &str) -> Result<()> {
-        let key = format!("roster:{}", digest(&json!([pid, mid]).to_string()));
+        let key = roster_key(pid, mid);
         if let Some(p) = self.passes.get_mut(&key) {
             if p.revoked {
                 block_on(p.update().revoked(false).exec(&mut self.db))?;
@@ -220,6 +223,18 @@ impl Access {
 }
 impl Lan {
     pub fn invite_action(&self, op: &str, v: &Value) -> Result<Value> {
+        if matches!(op, "member_rights" | "batch_rights") {
+            let store = self.store.lock().unwrap();
+            let db = store.load()?.db;
+            let mid = text(v, "member")?;
+            ensure!(
+                !mid.is_empty() && member(&db, mid).is_some(),
+                "成员已移除，请重新选择"
+            );
+            let mut access = self.access.lock().unwrap();
+            let cfg = self.config.lock().unwrap();
+            return access.member_rights(&db, &cfg, mid, v, op == "batch_rights");
+        }
         let pid = text(v, "pid")?;
         let db = self.store.lock().unwrap().load()?.db;
         if op == "revoke" {
@@ -458,6 +473,76 @@ pub fn listen(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn batch_rights_are_atomic_scoped_and_persistent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut access = Access::open(dir.path())?;
+        let mut cfg = block_on(Settings::open(dir.path()))?;
+        let db = json!({"projects":[{"id":"p1","stage":"active"},{"id":"p2","stage":"pool"},{"id":"p3","stage":"done"},{"id":"p4","stage":"discard"},{"id":"p5","stage":"pool","deletedAt":"2026-01-01"}],"members":[{"id":"m1"},{"id":"m2"}]});
+        access.add_member("p1", "m1")?;
+        access.add_member("p3", "m1")?;
+        access.add_member("p1", "m2")?;
+        let token = access.issue("p3")?;
+        access.redeem(&db, &token, "device", "成员设备")?;
+        cfg.save(Contact {
+            id: "device".into(),
+            member: "m1".into(),
+            alias: "成员设备".into(),
+            access: 0,
+            inbox: false,
+        })?;
+        access.revoke(&roster_key("p3", "m1"), "p3")?;
+        let read = |a: &mut Access, mid: &str| a.member_rights(&db, &cfg, mid, &json!({}), false);
+        let before = read(&mut access, "m1")?;
+        assert_eq!(before.as_object().unwrap().len(), 2);
+        let other = read(&mut access, "m2")?;
+        let ro = json!({"report":false,"details":false,"edit":false,"team":false,"deliver":false,"assign":false,"export":false});
+        let payload = json!({"projects":[{"id":"p1","before":before["p1"]},{"id":"p2","before":null}],"rights":ro});
+        let save = |a: &mut Access, v: &Value| a.member_rights(&db, &cfg, "m1", v, true);
+        for pid in ["p1", "p4", "p5", "missing"] {
+            let mut invalid = payload.clone();
+            invalid["projects"][1]["id"] = json!(pid);
+            assert!(save(&mut access, &invalid).is_err());
+        }
+        let mut invalid = payload.clone();
+        invalid["rights"]["assign"] = json!(true);
+        assert!(save(&mut access, &invalid).is_err());
+        access.rules.execute_batch("CREATE TEMP TRIGGER reject_batch BEFORE INSERT ON project_permissions BEGIN SELECT RAISE(ABORT, 'test rollback'); END;")?;
+        assert!(save(&mut access, &payload).is_err());
+        assert_eq!(read(&mut access, "m1")?, before);
+        assert_eq!(
+            access
+                .rules
+                .query_row("SELECT count(*) FROM passes WHERE project='p2'", [], |r| {
+                    r.get::<_, i64>(0)
+                })?,
+            0
+        );
+        access.rules.execute_batch("DROP TRIGGER reject_batch;")?;
+        let result = save(&mut access, &payload)?;
+        assert_eq!(result["p1"], ro);
+        assert_eq!(result["p2"], ro);
+        assert_eq!(result["p3"], before["p3"]);
+        assert!(save(&mut access, &payload).is_err());
+        assert_eq!(read(&mut access, "m2")?, other);
+        save(
+            &mut access,
+            &json!({"projects":[{"id":"p3","before":before["p3"]}],"rights":ro}),
+        )?;
+        assert!(access.passes[&roster_key("p3", "m1")].revoked);
+        drop(access);
+        let mut access = Access::open(dir.path())?;
+        assert_eq!(read(&mut access, "m1")?, json!({"p1":ro,"p2":ro,"p3":ro}));
+        assert_eq!(read(&mut access, "m2")?, other);
+        access.revoke(&roster_key("p2", "m1"), "p2")?;
+        assert!(read(&mut access, "m1")?.get("p2").is_none());
+        save(
+            &mut access,
+            &json!({"projects":[{"id":"p2","before":null}],"rights":ro}),
+        )?;
+        assert_eq!(read(&mut access, "m1")?["p2"], ro);
+        Ok(())
+    }
     #[test]
     fn multi_use_link_and_roster_survive_reopen() -> Result<()> {
         let dir = tempfile::tempdir()?;

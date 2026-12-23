@@ -43,7 +43,103 @@ fn subject(device: &str, mid: &str) -> String {
     }
 }
 
+fn checked_rights(v: &Value) -> Result<Rights> {
+    let rights: Rights = serde_json::from_value(v["rights"].clone()).context("权限配置无效")?;
+    ensure!(
+        (!rights.assign || (rights.team && rights.report)) && (!rights.edit || rights.details),
+        "编辑资料需要详情权限，派单需要团队排期和进度回报权限"
+    );
+    Ok(rights)
+}
+
 impl Access {
+    pub(super) fn member_rights(
+        &mut self,
+        db: &Value,
+        cfg: &Settings,
+        mid: &str,
+        v: &Value,
+        save: bool,
+    ) -> Result<Value> {
+        let valid: HashSet<&str> = db["projects"]
+            .as_array()
+            .context("项目清单不可用")?
+            .iter()
+            .filter(|p| p["stage"] != "discard" && p["deletedAt"].is_null())
+            .filter_map(|p| p["id"].as_str())
+            .collect();
+        let mut current = Scope::new();
+        for pass in self
+            .passes
+            .values()
+            .filter(|p| !p.revoked && valid.contains(p.project.as_str()))
+        {
+            let belongs = if pass.direct() {
+                pass.member == mid
+            } else {
+                !pass.device.is_empty()
+                    && cfg
+                        .contacts
+                        .get(&pass.device)
+                        .is_some_and(|c| c.member == mid)
+            };
+            if belongs && !current.contains_key(&pass.project) {
+                current.insert(pass.project.clone(), self.rights(&pass.project, "", mid)?);
+            }
+        }
+        if !save {
+            return Ok(json!(current));
+        }
+        let rights = checked_rights(v)?;
+        let changes = v["projects"].as_array().context("请选择项目")?;
+        ensure!(!changes.is_empty(), "请选择项目");
+        let mut seen = HashSet::new();
+        let mut additions = Vec::new();
+        for item in changes {
+            let pid = text(item, "id")?;
+            ensure!(
+                valid.contains(pid) && seen.insert(pid),
+                "项目已失效或重复，请刷新后重选"
+            );
+            ensure!(
+                item.get("before") == Some(&json!(current.get(pid))),
+                "成员的项目权限已变化，请刷新后重选"
+            );
+            if !current.contains_key(pid) {
+                additions.push(Pass {
+                    id: roster_key(pid, mid),
+                    project: pid.to_owned(),
+                    member: mid.to_owned(),
+                    device: String::new(),
+                    name: String::new(),
+                    expires: 0,
+                    revoked: false,
+                });
+            }
+        }
+        // The Toasty roster and the permission table share one SQLite file.
+        // Commit both together, then publish the new memberships to the LAN cache.
+        let tx = self.rules.transaction()?;
+        for row in &additions {
+            tx.execute("INSERT INTO passes(id,project,member,device,name,expires,revoked) VALUES(?1,?2,?3,'','',0,0) ON CONFLICT(id) DO UPDATE SET revoked=0",
+            [&row.id,&row.project,&row.member])?;
+        }
+        let who = subject("", mid);
+        let encoded = serde_json::to_string(&rights)?;
+        {
+            let mut write=tx.prepare("INSERT OR REPLACE INTO project_permissions(project,subject,rights) VALUES(?1,?2,?3)")?;
+            for pid in seen {
+                write.execute([pid, &who, &encoded])?;
+                current.insert(pid.to_owned(), rights);
+            }
+        }
+        tx.commit()?;
+        for row in additions {
+            self.passes.insert(row.id.clone(), row);
+        }
+        Ok(json!(current))
+    }
+
     pub(super) fn rights(&self, pid: &str, device: &str, mid: &str) -> Result<Rights> {
         let stored: Option<String> = self
             .rules
@@ -119,11 +215,7 @@ impl Access {
             text(v, "member")? == mid && (mid.is_empty() || member(db, mid).is_some()),
             "成员关联已变化，请刷新后重试"
         );
-        let rights: Rights = serde_json::from_value(v["rights"].clone()).context("权限配置无效")?;
-        ensure!(
-            (!rights.assign || (rights.team && rights.report)) && (!rights.edit || rights.details),
-            "编辑资料需要详情权限，派单需要团队排期和进度回报权限"
-        );
+        let rights = checked_rights(v)?;
         self.rules.execute(
             "INSERT OR REPLACE INTO project_permissions(project,subject,rights) VALUES(?1,?2,?3)",
             [

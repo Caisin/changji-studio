@@ -39,7 +39,7 @@ import {
 import { type DB, projectCode, groupName, stages, type Stage, empty } from './model'
 import { native } from './io'
 import './lan.css'
-import { RightsEditor, type Rights, rightsLabel, participant } from './ProjectRights'
+import { BatchPermissions, RightsEditor, type Rights, rightsLabel, participant } from './ProjectRights'
 type Job = {
   report?: boolean
   id: string
@@ -1041,28 +1041,53 @@ type InviteRow = {
 export function PermissionPage(props: PageProps) {
   const projects = props.db.projects.filter((p) => !p.deletedAt && p.stage !== 'discard')
   const [choice, select] = useState('')
+  const [batch, switchBatch] = useState(false)
   const pid = projects.find((p) => p.id === choice)?.id || projects[0]?.id
   return (
     <div className="rightsPage">
       <div className="heading">
         <h1>成员权限</h1>
-        {pid && (
-          <select aria-label="权限项目" value={pid} onChange={(e) => select(e.target.value)}>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {projectCode(p.code)}　{p.title}
-              </option>
-            ))}
-          </select>
-        )}
+        <div className="seg">
+          <button
+            className={!batch ? 'on' : ''}
+            aria-pressed={!batch}
+            onClick={() => switchBatch(false)}
+          >
+            按项目设置
+          </button>
+          <button className={batch ? 'on' : ''} aria-pressed={batch} onClick={() => switchBatch(true)}>
+            按成员批量设置
+          </button>
+        </div>
       </div>
-      <p className="intro">
-        选择项目并添加成员，再点成员旁的「设置权限」。成员的制作总览只统计获授权的项目。文件共享在局域网协作中单独设置。
-      </p>
-      {pid ? (
-        <ProjectInvite key={pid} pid={pid} {...props} always />
+      {batch ? (
+        <BatchPermissions
+          db={props.db}
+          projects={projects}
+          status={props.lan.status}
+          toast={props.toast}
+        />
       ) : (
-        <div className="card empty">请先创建项目，再分配成员权限。</div>
+        <>
+          <div className="projectPick">
+            <p className="intro">选择项目，在成员旁点「设置权限」。文件共享在局域网协作中单独设置。</p>
+            {pid && (
+              <select aria-label="权限项目" value={pid} onChange={(e) => select(e.target.value)}>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {projectCode(p.code)}　{p.title}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {pid ? (
+            <ProjectInvite key={pid} pid={pid} {...props} always />
+          ) : (
+            <div className="card empty">请先创建项目，再分配成员权限。</div>
+          )}
+        </>
       )}
     </div>
   )

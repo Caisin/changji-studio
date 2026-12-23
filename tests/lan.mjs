@@ -109,6 +109,26 @@ try {
         ],
       },
     })
+    const batches = { m1: {}, m2: { local: { ...rights }, p4: { ...rights, export: false } } }
+    const projects = [
+      '春日来信',
+      '春日归途',
+      '星河入梦',
+      '山海之间',
+      '冬日序曲',
+      '风与故乡',
+      '旧城新事',
+      '向北出发',
+      '日落之前',
+    ]
+    for (const [i, title] of projects.entries())
+      db.projects.push({
+        ...db.projects[0],
+        title,
+        code: '国内AIGC' + (200 + i),
+        id: 'p' + (i + 2),
+        episodes: i + 8,
+      })
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback: () => 1,
@@ -153,6 +173,11 @@ try {
           case 'add_members':
             roster = payload.members.map((member) => ({ key: member, kind: 'member', member }))
             return null
+          case 'member_rights':
+            return structuredClone(batches[payload.member])
+          case 'batch_rights':
+            for (const row of payload.projects) batches[payload.member][row.id] = payload.rights
+            return structuredClone(batches[payload.member])
           case 'set_rights':
             roster.find((r) => r.key === payload.key).rights = payload.rights
             return null
@@ -389,6 +414,52 @@ try {
   assert.equal(assigned.rights.assign, true)
   assert.equal(assigned.rights.export, false)
   assert.equal(assigned.member, 'm1')
+  if (await p.locator('.toast').isVisible()) await p.locator('.toast').click()
+  await click('按成员批量设置')
+  const chooseProject = (title) => p.getByLabel('选择项目 ' + title, { exact: true })
+  await chooseProject('春日来信').check()
+  const peopleSearch = p.getByLabel('搜索成员或小组')
+  await peopleSearch.fill('林清')
+  await p.locator('.batchPeople button').filter({ hasText: '林清' }).click()
+  await peopleSearch.fill('')
+  await p.getByText('已加入 2 / 10 个项目').waitFor()
+  assert.equal(await chooseProject('春日来信').isChecked(), false)
+  await chooseProject('我的本机项目').check()
+  const projectSearch = p.getByLabel('搜索项目名称或编号')
+  await projectSearch.fill('春日')
+  await p.getByLabel('全选筛选结果').check()
+  await p.getByText('含筛选外 1 个').waitFor()
+  await projectSearch.fill('')
+  await p.getByText('已选 3 个项目').waitFor()
+  await p.screenshot({ path: '.evidence/batch-projects.png' })
+  await p.setViewportSize({ width: 1000, height: 680 })
+  assert.ok(await p.locator('.batchScope').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+  await click('统一设置权限')
+  await p.getByText(/将加入 2 个新项目，更新 1 个已有项目的权限/).waitFor()
+  await click('取消修改')
+  assert.equal(await p.evaluate(() => window.calls.filter((c) => c.op === 'batch_rights').length), 0)
+  await p.setViewportSize({ width: 1260, height: 870 })
+  await click('统一设置权限')
+  await click('项目统筹')
+  await p.getByRole('dialog').getByLabel('导出 Excel').uncheck()
+  await p.screenshot({ path: '.evidence/batch-apply.png' })
+  await click('确认应用到 3 个项目')
+  await p.getByText('已加入 4 / 10 个项目').waitFor()
+  const batch = await p.evaluate(() => window.calls.filter((c) => c.op === 'batch_rights'))
+  assert.equal(batch.length, 1)
+  assert.equal(batch[0].payload.member, 'm2')
+  assert.deepEqual(
+    batch[0].payload.projects.map((row) => row.id),
+    ['local', 'p2', 'p3'],
+  )
+  assert.equal(batch[0].payload.rights.assign, true)
+  assert.equal(batch[0].payload.rights.export, false)
+  await p.getByLabel('筛选项目').selectOption('assigned')
+  assert.equal(await p.locator('.batchRow.picked').count(), 0)
+  assert.equal(await p.locator('.batchRow .assigned').count(), 4)
+  await click('按项目设置')
+  console.log('按成员批量设置通过，含成员切换、跨搜索勾选、全选、预览取消、授权 3 个项目和窄屏')
+
   await p.locator('.nav').filter({ hasText: '剧本池' }).click()
   await p.evaluate((link) => (window.deviceStatus.pending = link), link)
   await click('确认加入')

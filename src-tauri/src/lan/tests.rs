@@ -647,9 +647,21 @@ fn two_of_ten_shared_projects_enforce_scoped_reads_writes_exports_and_revocation
         access: 0,
         inbox: false,
     })?;
+    // The administrator grants two projects in one offline batch. The remote
+    // client must only see these projects, including after a host restart.
+    let batch = json!({"member":"m1","projects":[{"id":"p1","before":null},{"id":"p2","before":null}],
+        "rights":{"report":true,"team":false,"details":false,"edit":false,"assign":false,"deliver":false,"export":false}});
+    let mut invalid = batch.clone();
+    invalid["member"] = json!("removed");
+    assert!(host.action("batch_rights", invalid, vec![]).is_err());
+    let applied = host.action("batch_rights", batch, vec![])?;
+    assert_eq!(applied.as_object().unwrap().len(), 2);
+    assert_eq!(
+        host.action("member_rights", json!({"member":"m1"}), vec![])?,
+        applied
+    );
     let mut keys = vec![];
     for pid in ["p1", "p2"] {
-        host.action("add_members", json!({"pid":pid,"members":["m1"]}), vec![])?;
         keys.push(host.action("invites", json!({"pid":pid}), vec![])?[0]["key"].clone());
     }
     let ro = json!({"report":false,"team":false,"details":false,"edit":false,"assign":false,"deliver":false,"export":false});
