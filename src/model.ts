@@ -33,6 +33,8 @@ export type Project = {
 }
 export type Member = { capacity?: number; id: string; name: string; group: string }
 export type Task = {
+  taskType?: string
+  submission?: import('./taskFlow').Submission
   step?: string
   fromEp?: number
   toEp?: number
@@ -59,6 +61,7 @@ export type DB = {
   groups: Group[]
   projects: Project[]
   tasks: Task[]
+  taskTypes?: string[]
   marks: Record<string, Mark>
   actual: Record<string, number>
   logs: Journal[]
@@ -152,9 +155,16 @@ export function removeMember(db: DB, id: string, replacement = '') {
       t.helpers = t.helpers.filter((v) => v !== t.assignee)
   db.members = db.members.filter((m) => m.id !== id)
 }
+export function quickAssignable(t: Task) {
+  return (
+    !t.done &&
+    (!t.submission || !!t.submission.feedback) &&
+    (!t.taskType || t.taskType === (t.group.startsWith('a') ? '资产' : '剪辑'))
+  )
+}
 export function dispatch(db: DB, pid: string, kind: 'a' | 'e', choice?: string, owner?: string) {
   if (choice === undefined && owner === undefined) return
-  const open = db.tasks.filter((t) => t.pid === pid && t.group.startsWith(kind) && !t.done)
+  const open = db.tasks.filter((t) => t.pid === pid && t.group.startsWith(kind) && quickAssignable(t))
   const group = choice ?? open[0]?.group
   if (
     group &&
@@ -645,7 +655,11 @@ export function helperNames(db: DB, t: Task) {
     .join('、')
 }
 export const scopeLabel = (t: Task) =>
-  [t.step, t.fromEp && '第' + t.fromEp + (t.toEp !== t.fromEp ? '–' + t.toEp : '') + '集']
+  [
+    t.taskType,
+    t.step !== t.taskType ? t.step : '',
+    t.fromEp && '第' + t.fromEp + (t.toEp !== t.fromEp ? '–' + t.toEp : '') + '集',
+  ]
     .filter(Boolean)
     .join(' · ')
 export const paused = (p: Project) => p.stage === 'pool' || p.stage === 'discard'
@@ -654,6 +668,7 @@ export function relocate(t: Task, day: string) {
   return { ...t, day, end: length ? add(day, length) : undefined }
 }
 export function splitTask(db: DB, t: Task, cut: number) {
+  if (t.submission) throw Error('已提交的任务不能拆分，请新建任务')
   const max = db.projects.find((p) => p.id === t.pid)!.episodes
   const first = t.fromEp || 1,
     last = t.toEp || max
@@ -754,7 +769,12 @@ export function conflicts(db: DB, t: Task) {
   }
   return out
 }
-const taskKey = (t: Task) => JSON.stringify(t, Object.keys(t).sort())
+const taskKey = (t: Task) =>
+  JSON.stringify(
+    Object.entries(t)
+      .filter(([, value]) => value !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b)),
+  )
 export function taskChanges(old: DB, db: DB) {
   const changes: Change[] = []
   const prior = new Map(old.tasks.map((t) => [t.id, t]))

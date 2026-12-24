@@ -2,7 +2,7 @@
 // Each entity occupies a row. Generated columns expose indexed fields while the
 // JSON document keeps optional fields and original types intact on round-trip.
 use super::*;
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 const SCHEMA: &str = r#"
 PRAGMA user_version=1;
 CREATE TABLE workspace (singleton INTEGER PRIMARY KEY CHECK(singleton=1),root TEXT NOT NULL,rev INTEGER NOT NULL,version INTEGER NOT NULL);
@@ -57,6 +57,18 @@ pub fn load(path: &Path) -> Result<State> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let mut db = json!({"rev":rev,"version":version});
+    if tx.table_exists(None, "task_catalog")? {
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT types FROM task_catalog WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(raw) = raw {
+            db["taskTypes"] = serde_json::from_str(&raw)?;
+        }
+    }
     for name in LISTS {
         let sql = format!(
             "SELECT json_group_array(json(data)) FROM (SELECT data FROM {name} ORDER BY pos)"
@@ -177,6 +189,15 @@ pub fn save(path: &Path, state: &State, previous: u64) -> Result<()> {
     let b = &state.db;
     tx.execute("INSERT INTO workspace VALUES (1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET root=excluded.root, rev=excluded.rev, version=excluded.version",
         params![state.root.to_str().context("路径无效")?,b["rev"].as_i64(),b["version"].as_i64()])?;
+    if b.get("taskTypes").is_some() {
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS task_catalog(singleton INTEGER PRIMARY KEY CHECK(singleton=1), types TEXT NOT NULL)")?;
+        tx.execute(
+            "INSERT OR REPLACE INTO task_catalog VALUES (1,?)",
+            [b["taskTypes"].to_string()],
+        )?;
+    } else if tx.table_exists(None, "task_catalog")? {
+        tx.execute("DELETE FROM task_catalog", [])?;
+    }
     for name in LISTS.into_iter().chain(["seen"]) {
         sync_rows(&tx, name, &b[name])?;
     }

@@ -1,0 +1,148 @@
+.taskCenter {
+  padding: 20px;
+  overflow: hidden;
+}
+.taskCenter .empty {
+  padding: 54px 8px;
+}
+.workFilters,
+.workFilters label,
+.workTabs,
+.workTabs button,
+.workActions,
+.typeEditor > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.workFilters label {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: #838ba1;
+  padding: 0 10px;
+  flex: 1;
+}
+.workFilters label input {
+  border: none;
+  box-shadow: none;
+  flex: 1;
+  padding-left: 0;
+  color: var(--ink);
+}
+.workFilters select {
+  max-width: 25%;
+  min-width: 128px;
+}
+.workTabs {
+  margin-top: 16px;
+  border-bottom: 1px solid var(--line);
+  gap: 22px;
+  overflow: auto;
+}
+.workTabs button {
+  padding: 12px 2px;
+  border-bottom: 2px solid transparent;
+  color: #646c80;
+  white-space: nowrap;
+}
+.workTabs button[aria-pressed='true'] {
+  color: var(--purple);
+  border-color: currentColor;
+  font-weight: 600;
+}
+.workTabs b,
+.workState,
+.typePill {
+  font-size: 12px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #f1f3f8;
+  display: inline-block;
+}
+.workState {
+  color: #326cce;
+  background: #edf4ff;
+  white-space: nowrap;
+}
+.workState[data-state='已完成'] {
+  background: #e3f7ef;
+  color: #087657;
+}
+.workState[data-state='已退回'] {
+  background: #ffefef;
+  color: #bc3748;
+}
+.workState[data-state='待验收'] {
+  background: #fff1db;
+  color: #a56211;
+}
+.taskScroll {
+  overflow: auto;
+}
+.taskCenter table {
+  min-width: 740px;
+  table-layout: auto;
+}
+.taskCenter td,
+.taskCenter th {
+  text-align: left;
+  padding: 13px 10px;
+  font-size: 13px;
+}
+.taskCenter td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 210px;
+}
+.taskCenter td:nth-child(4) {
+  white-space: nowrap;
+}
+.taskCenter td small,
+.resultView small {
+  display: block;
+  margin-top: 5px;
+  color: #77839c;
+}
+.taskCenter .taskTitle {
+  display: block;
+  text-align: left;
+  font-weight: 600;
+  font-size: 14px;
+}
+.taskTitle:hover {
+  color: var(--purple);
+}
+.workActions {
+  white-space: nowrap;
+}
+.taskCenter .pageTools {
+  margin-top: 12px;
+}
+.typeEditor,
+.resultView {
+  display: grid;
+  gap: 10px;
+}
+.typeEditor input {
+  flex: 1;
+}
+.resultView {
+  border-radius: 10px;
+  background: #f5f6fb;
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+.resultView p {
+  white-space: pre-wrap;
+  color: #394259;
+}
+.resultView small {
+  margin: 0;
+}
+.workDelivery label {
+  display: grid;
+  gap: 7px;
+}
+.workDelivery textarea {
+  min-height: 90px;
+}

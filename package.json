@@ -1,6 +1,6 @@
 {
   "name": "changji-studio",
-  "version": "1.4.5",
+  "version": "1.4.7",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "tauri": "node scripts/desktop.mjs",
     "test": "tsx --test tests/*.test.ts",
     "package": "node scripts/desktop.mjs build --target aarch64-apple-darwin --bundles app",
-    "test:ui": "npm run build && node tests/workflow.mjs && node tests/members.mjs && node tests/operations.mjs && node tests/lan.mjs && node tests/chat.mjs"
+    "test:ui": "npm run build && node scripts/preview.mjs && node tests/workflow.mjs && node tests/members.mjs && node tests/operations.mjs && node tests/lan.mjs && node tests/chat.mjs && node tests/tasks.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

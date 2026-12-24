@@ -1,3 +1,4 @@
+import { statusOf, taskType } from './taskFlow'
 // Loaded only on export. All inputs are local, and user text is always a literal cell value.
 import ExcelJS from 'exceljs'
 import {
@@ -174,8 +175,19 @@ export async function excelBytes(source: DB) {
       '原协作成员',
       '项目标识',
       '原负责人',
+      '任务类型',
+      '提交说明',
+      '成果位置',
+      '提交人',
+      '提交时间',
+      '验收意见',
+      '验收时间',
+      '交付文件',
     ],
-    [18, 28, 12, 22, 24, 16, 14, 15, 45, 22, 12, 12, 16, 18, 24, 24, 40, 18],
+    [
+      18, 28, 12, 22, 24, 16, 14, 15, 45, 22, 12, 12, 16, 18, 24, 24, 40, 18, 18, 44, 42, 16, 28, 40, 28,
+      32,
+    ],
     tasks
       .slice()
       .sort((a, b) => a.day.localeCompare(b.day))
@@ -188,7 +200,7 @@ export async function excelBytes(source: DB) {
           groupName(db, t.group),
           ownerName(db, t),
           day(t.day),
-          t.done ? '已完成' : paused(p) ? '暂停' : '未完成',
+          t.submission ? statusOf(t) : t.done ? '已完成' : paused(p) ? '暂停' : '未完成',
           stages[p.stage],
           t.notes,
           t.step || '',
@@ -200,6 +212,14 @@ export async function excelBytes(source: DB) {
           (t.formerHelpers || []).join('\n'),
           p.id,
           t.formerAssignee || '',
+          taskType(t),
+          t.submission?.text || '',
+          t.submission?.location || '',
+          t.submission?.by || '',
+          t.submission?.at || '',
+          t.submission?.feedback || '',
+          t.submission?.reviewedAt || '',
+          t.submission?.file?.name || '',
         ]
       }),
     'FF176D74',

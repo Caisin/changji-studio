@@ -486,6 +486,8 @@ const TASK_FIELDS: &[&str] = &[
     "day",
     "end",
     "step",
+    "taskType",
+    "submission",
     "hours",
     "fromEp",
     "toEp",
@@ -584,6 +586,9 @@ fn snapshot(db: &Value, rights: &Scope, mid: &str, export: bool) -> Result<Value
       "marks":{},"actual":{},"logs":[],"seen":[]}});
     // The selection list is used only in dispatch forms, never in statistics or exports.
     if !export && rights.values().any(|r| r.assign) {
+        if let Some(types) = db.get("taskTypes") {
+            view["db"]["taskTypes"] = types.clone();
+        }
         view["roster"] = json!({"groups":names(db,"groups",&groups,true),"members":names(db,"members",&members,true)});
     }
     view["mine"] = json!(mine);
@@ -672,6 +677,20 @@ fn patch(db: &mut Value, req: &Value, r: Rights, current: &Value) -> Result<Stri
     let rows = db["tasks"].as_array_mut().unwrap();
     let mut seen = HashSet::new();
     for t in changes {
+        let previous = rows.iter().find(|row| row["id"] == t["id"]);
+        if let Some(prev) = previous {
+            ensure!(
+                !delivery::submitted(prev)
+                    && prev["submission"] == t["submission"]
+                    && prev["done"] == t["done"],
+                "已提交或完成的任务只能由管理员验收，不能直接修改状态"
+            );
+        } else {
+            ensure!(
+                t["submission"].is_null() && t["done"] == false,
+                "新任务不能携带提交记录或完成状态"
+            );
+        }
         if !r.assign {
             ensure!(
                 r.report
@@ -708,6 +727,9 @@ fn patch(db: &mut Value, req: &Value, r: Rights, current: &Value) -> Result<Stri
         ensure!(
             seen.insert(id)
                 && keep(t, TASK_FIELDS) == *t
+                && (t["step"].is_null()
+                    || t["step"].as_str().is_some_and(|s| s.chars().count() <= 60)
+                    || previous.is_some_and(|row| row["step"] == t["step"]))
                 && text(t, "notes")?.chars().count() <= 10000,
             "任务字段无效"
         );
@@ -764,7 +786,11 @@ impl Lan {
             }
         );
         let current = snapshot(&db, &scope, mid, export)?;
-        if req["op"] != "shared_save" {
+        let submitting = matches!(
+            req["op"].as_str(),
+            Some("delivery_check" | "delivery_commit")
+        );
+        if req["op"] != "shared_save" && !submitting {
             return Ok(current);
         }
         let r = scope.get(text(req, "pid")?).context("未获得此项目授权")?;
@@ -772,16 +798,35 @@ impl Lan {
             req["rev"] == current["rev"],
             "项目或权限已变化，请刷新后重试"
         );
-        let title = patch(&mut db, req, *r, &current)?;
+        let title = if submitting {
+            ensure!(
+                r.report
+                    && !mid.is_empty()
+                    && current["mine"].as_array().unwrap().contains(&req["task"]),
+                "只能提交已授权并分配给本人的任务"
+            );
+            let by = text(member(&db, mid).context("成员已移除")?, "name")?.to_string();
+            let title = delivery::record(&mut db, req, &by)?;
+            if req["op"] == "delivery_check" {
+                return Ok(json!({"ok":true}));
+            }
+            title
+        } else {
+            patch(&mut db, req, *r, &current)?
+        };
         let who = member(&db, mid)
             .and_then(|m| m["name"].as_str())
             .or_else(|| contact.map(|c| c.alias.as_str()))
             .unwrap_or("协作者");
-        let label = format!(
-            "协作 · {who} · {} · 更新《{title}》 · {} 条任务",
-            &peer[..8],
-            req["tasks"].as_array().unwrap().len()
-        );
+        let label = if submitting {
+            format!("提交任务 · {who} · 《{title}》")
+        } else {
+            format!(
+                "协作 · {who} · {} · 更新《{title}》 · {} 条任务",
+                &peer[..8],
+                req["tasks"].as_array().unwrap().len()
+            )
+        };
         let logs = db["logs"].as_array_mut().context("日志不可用")?;
         logs.insert(0,json!({"time":chrono::Local::now().format("%Y/%m/%d %H:%M:%S").to_string(),"text":label}));
         logs.truncate(1500);

@@ -250,3 +250,26 @@
 .statusDialog .offlineConfirm:hover {
   background: #a22d36;
 }
+
+/* Fit the visible sections between the studio switcher and account actions. */
+aside > nav {
+  display: flex;
+  flex-direction: column;
+}
+aside > nav > .nav {
+  min-height: 26px;
+}
+aside > nav > label {
+  flex-shrink: 0;
+}
+@media (max-height: 790px) {
+  aside > nav:has(> :nth-child(16)) {
+    padding-bottom: 2px;
+  }
+  aside > nav:has(> :nth-child(16)) > label {
+    overflow: hidden;
+    height: 1px;
+    background: var(--line);
+    margin: 3px 10px;
+  }
+}

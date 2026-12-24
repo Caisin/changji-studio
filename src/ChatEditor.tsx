@@ -6,6 +6,8 @@ import { Markdown } from '@tiptap/markdown'
 import { TableKit } from '@tiptap/extension-table'
 import { ChatText } from './ChatText'
 import {
+  Maximize2,
+  Minimize2,
   AtSign,
   BellRing,
   Bold,
@@ -119,6 +121,7 @@ export default function Composer({
   refresh: () => void
 }) {
   const [initial] = useState(() => safeInput(draft))
+  const [expanded, resize] = useState(false)
   const [ding, ring] = useState(false)
   const [menu, open] = useState<{ from: number; to: number; q: string } | null>(null)
   const [active, highlight] = useState(0)
@@ -324,7 +327,15 @@ export default function Composer({
   }
   return (
     <>
-      <div className="compose">
+      <div
+        className={'compose' + (expanded ? ' expandedComposer' : '')}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && expanded && !menu) {
+            e.stopPropagation()
+            resize(false)
+          }
+        }}
+      >
         <div className="chatToolbar">
           <button disabled={busy || pasting} title="分享文件" onClick={() => send('chat_file')}>
             <FilePlus />
@@ -359,6 +370,18 @@ export default function Composer({
           <button title="编辑 Markdown 文档" onClick={markdownDialog}>
             <FileText />
             Markdown
+          </button>
+          <button
+            className="resizeComposer"
+            title={expanded ? '还原输入框' : '放大输入框'}
+            aria-expanded={expanded}
+            onClick={() => {
+              resize(!expanded)
+              editor.commands.focus()
+            }}
+          >
+            {expanded ? <Minimize2 /> : <Maximize2 />}
+            {expanded ? '还原' : '放大'}
           </button>
           <small>
             {progress || (ding ? '请被 @ 的人确认，未指定则提醒全员' : '拖放或粘贴文件即发送')}

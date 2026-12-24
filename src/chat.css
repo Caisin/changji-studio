@@ -1044,3 +1044,35 @@ aside nav .nav {
   content: '松开发送到「' attr(data-chat) '」';
   overflow-wrap: anywhere;
 }
+.compose.expandedComposer {
+  min-height: 0;
+  align-items: stretch;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: min(54vh, calc(100% - 150px));
+  flex-shrink: 0;
+}
+.compose.expandedComposer .chatInput,
+.compose.expandedComposer .chatInput > div:last-child {
+  min-height: 0;
+  height: 100%;
+}
+.compose.expandedComposer .chatInput .tiptap {
+  height: 100%;
+  max-height: none;
+  background: #f9faff;
+  border-radius: 9px;
+  padding: 14px;
+}
+.compose.expandedComposer > .btn {
+  align-self: end;
+}
+.compose .resizeComposer {
+  color: var(--purple);
+  margin-left: auto;
+}
+.compose .chatToolbar {
+  flex-wrap: wrap;
+}
+.compose .chatToolbar small {
+  margin-left: 6px;
+}

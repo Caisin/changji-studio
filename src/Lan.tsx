@@ -1,3 +1,6 @@
+import { type Task } from './model'
+import { pendingReview, taskName, taskType, statusOf } from './taskFlow'
+import { ResultView } from './Tasks'
 import { Paged } from './Paged'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -896,7 +899,15 @@ function PeerPanel({
   )
 }
 type SharedWorkspace = ReturnType<typeof useSharedWorkspace>
-function PersonalTasks({ shared, toast }: { shared: SharedWorkspace; toast: PageProps['toast'] }) {
+function PersonalTasks({
+  shared,
+  toast,
+  submitTask,
+}: {
+  shared: SharedWorkspace
+  toast: PageProps['toast']
+  submitTask: (t: Task) => void
+}) {
   const [focus, focusProject] = useState('')
   const [busy, working] = useState(false)
   const [draft, edit] = useState<{ job: { done: boolean; notes: string; id: string }; rev: string }>()
@@ -945,7 +956,7 @@ function PersonalTasks({ shared, toast }: { shared: SharedWorkspace; toast: Page
     const task = next.tasks.find((t) => t.id === id)
     if (!task || !own.has(id) || !rights[task.pid]?.report) return
     task.notes = draft.job.notes
-    task.done = draft.job.done
+    if (pendingReview(task) || task.done) return
     working(true)
     try {
       await shared.save(next)
@@ -1019,21 +1030,37 @@ function PersonalTasks({ shared, toast }: { shared: SharedWorkspace; toast: Page
           <div className="lanTask" key={t.id}>
             <div className="lanLine">
               <b>
-                {t.title} · {t.step || '制作任务'}
+                {t.title} · {taskName(t)}
               </b>
               <small>
-                {t.name} · {t.helper ? '协作' : '负责'} · {t.day}
+                {taskType(t)} · {t.name} · {t.helper ? '协作' : '负责'} · {t.day}
                 {t.end && ' 至 ' + t.end}
               </small>
               <div className="spacer" />
+              <span className="workState" data-state={statusOf(t)}>
+                {statusOf(t)}
+              </span>
               {t.report === false ? (
                 <small>只读</small>
               ) : (
-                <button className="lite" onClick={() => edit({ job: t, rev: board.rev })}>
-                  {t.done ? '已完成' : '回报进度'}
-                </button>
+                !pendingReview(t) &&
+                !t.done && (
+                  <>
+                    <button className="lite" onClick={() => edit({ job: t, rev: board.rev })}>
+                      回报进度
+                    </button>
+                    <button
+                      className="btn primary"
+                      disabled={busy || draft?.job.id === t.id}
+                      onClick={() => submitTask(t)}
+                    >
+                      {t.submission ? '重新提交' : '提交任务'}
+                    </button>
+                  </>
+                )
               )}
             </div>
+            <ResultView task={t} admin={false} toast={toast} />
             {t.report !== false && draft?.job.id === t.id ? (
               <>
                 <textarea
@@ -1043,14 +1070,7 @@ function PersonalTasks({ shared, toast }: { shared: SharedWorkspace; toast: Page
                   onChange={(e) => edit({ ...draft, job: { ...draft.job, notes: e.target.value } })}
                 />
                 <div className="lanLine">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={draft.job.done}
-                      onChange={(e) => edit({ ...draft, job: { ...draft.job, done: e.target.checked } })}
-                    />{' '}
-                    已完成
-                  </label>
+                  <small>进度备注单独保存。交付成果时点击「提交任务」。</small>
                   <div className="spacer" />
                   <button onClick={() => edit(undefined)}>取消</button>
                   <button
@@ -1462,6 +1482,7 @@ export function ProjectInvite({
 }
 export function MemberPanel({
   shared,
+  submitTask,
   lan,
   toast,
   current,
@@ -1470,6 +1491,7 @@ export function MemberPanel({
   setMemberView,
 }: {
   shared: SharedWorkspace
+  submitTask: (t: Task) => void
   current: string
   select: (id: string) => void
   memberView: 'mine' | 'invite' | 'files'
@@ -1610,7 +1632,7 @@ export function MemberPanel({
           {(err || lan.error) && <p className="lanErr">{err || lan.error}</p>}
           <div className="card lanPad lanDetail">
             {active ? (
-              <PersonalTasks shared={shared} toast={toast} />
+              <PersonalTasks shared={shared} toast={toast} submitTask={submitTask} />
             ) : (
               <div className="lanEmpty">
                 <Network />

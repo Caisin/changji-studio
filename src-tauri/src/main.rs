@@ -183,6 +183,9 @@ fn transfer(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 fn snapshot(state: &State, dest: &Path) -> Result<()> {
+    write_snapshot(state, dest, None)
+}
+fn write_snapshot(state: &State, dest: &Path, product_home: Option<&Path>) -> Result<()> {
     fs::create_dir_all(dest)?;
     for path in index(&state.db)?.values() {
         transfer(&resolve(&state.root, path)?, &resolve(dest, path)?)?
@@ -191,6 +194,12 @@ fn snapshot(state: &State, dest: &Path) -> Result<()> {
         root: PathBuf::from("."),
         db: state.db.clone(),
     };
+    // Manual transfers include current media. Automatic snapshots share the
+    // host's immutable product files rather than copying large videos each time.
+    if let Some(home) = product_home {
+        copy.db["backupProducts"] = json!(true);
+        recovery::copy_products(&copy.db, home, dest)?;
+    }
     copy.db["backupChecks"] = json!(true);
     atomic(&dest.join("场记备份.json"), &copy)?;
     recovery::seal(dest, &copy)
@@ -526,7 +535,7 @@ async fn workspace(
             "backup" => {
                 ensure!(!current.db.is_null(), "暂无本地数据");
                 let dest = chosen[0].join(format!("场记备份-{}", stamp()));
-                snapshot(&current, &dest)?;
+                write_snapshot(&current, &dest, Some(&store.home))?;
                 Ok(json!(dest))
             }
             "root" => store.commit(

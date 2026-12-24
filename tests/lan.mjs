@@ -273,6 +273,16 @@ try {
             return structuredClone(shared)
           case 'shared_export':
             return { ...shared, db: { ...shared.db, projects: [shared.db.projects[0]] } }
+          case 'task_submit':
+            if (payload.rev !== shared.rev || payload.task !== 'r1') throw Error('无权提交')
+            shared.db.tasks[0].submission = {
+              text: payload.text,
+              location: payload.location,
+              at: new Date().toISOString(),
+              by: '夏雨',
+            }
+            shared.rev += 'x'
+            return { ok: true }
           case 'shared_save':
             if (payload.rev !== shared.rev || payload.pid !== 'remote') throw Error('无权更新')
             Object.assign(shared.db.projects[0], payload.fields)
@@ -470,6 +480,10 @@ try {
   await p.getByText('已保存共享权限').first().waitFor({ state: 'hidden' })
   await p.screenshot({ path: '.evidence/lan-permissions.png', fullPage: true })
   await p.setViewportSize({ width: 1000, height: 680 })
+  assert.ok(
+    await p.locator('aside > nav').evaluate((el) => el.scrollHeight <= el.clientHeight + 1),
+    '管理员最小窗口侧栏应完整显示',
+  )
   assert.equal(await p.locator('.scroll').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), true)
   await p.setViewportSize({ width: 1230, height: 840 })
   await p.evaluate(() => window.deviceStatus.peers.splice(1))
@@ -745,17 +759,29 @@ try {
   await click('显示全部任务')
   await click('回报进度')
   await p.locator('.lanTask textarea').fill('已核对')
-  await p.locator('.lanTask input').check()
   await click('同步进度')
   await p.waitForFunction(() => window.testShared.db.tasks[0].notes === '已核对')
   const report = await p.evaluate(() => window.calls.find((c) => c.op === 'shared_save'))
-  assert.equal(report.payload.tasks[0].done, true)
+  assert.equal(report.payload.tasks[0].done, false)
   assert.equal(report.payload.rev, 'v1')
-  // The assignment editor deliberately locks completed work. Reopen this same
-  // task through the shared snapshot before exercising reassignment.
-  await click('已完成')
-  await p.locator('.lanTask input').uncheck()
-  await click('同步进度')
+  await p.locator('.lanTask').getByText('提交任务', { exact: true }).click()
+  await p.getByLabel('提交说明').fill('交付第一版')
+  await p.getByLabel('成果链接或共享路径').fill('共享目录/第一版')
+  await click('提交验收')
+  await p.locator('.lanTask .workState').filter({ hasText: '待验收' }).waitFor()
+  assert.equal(await p.locator('.lanTask').getByText('提交任务', { exact: true }).count(), 0)
+  assert.equal(await p.evaluate(() => window.testShared.db.tasks[0].submission.text), '交付第一版')
+  await p.evaluate(() => {
+    window.testShared.db.tasks[0].submission.feedback = '请改镜头'
+    window.testShared.rev += 'x'
+  })
+  await click('刷新项目')
+  await p.locator('.lanTask').getByText('重新提交', { exact: true }).waitFor()
+  await p.evaluate(() => {
+    delete window.testShared.db.tasks[0].submission
+    window.testShared.rev += 'x'
+  })
+  await click('刷新项目')
   await p.getByRole('button', { name: '回报进度', exact: true }).waitFor()
   assert.equal(await p.evaluate(() => window.testShared.db.tasks[0].done), false)
   assert.match(await p.locator('.sharedProject').first().innerText(), /AIGC321/)

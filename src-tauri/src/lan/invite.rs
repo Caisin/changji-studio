@@ -541,12 +541,16 @@ impl Lan {
             "局域网 · {who} · {title} · {} · {}",
             text(&db["tasks"][*pos], "day")?,
             if req["done"] == true {
-                "完成"
+                "提交验收"
             } else {
                 "进行中"
             }
         );
-        db["tasks"][*pos]["done"] = req["done"].clone();
+        ensure!(!delivery::submitted(&db["tasks"][*pos]), "任务已提交或完成");
+        if req["done"] == true {
+            let note = text(req, "notes")?.trim();
+            db["tasks"][*pos]["submission"] = json!({"by":who,"at":chrono::Utc::now().to_rfc3339(),"text":if note.is_empty(){"已完成，申请验收"}else{note},"location":""});
+        }
         db["tasks"][*pos]["notes"] = req["notes"].clone();
         let logs = db["logs"].as_array_mut().context("日志不可用")?;
         logs.insert(0,json!({"time":chrono::Local::now().format("%Y/%m/%d %H:%M:%S").to_string(),"text":label}));

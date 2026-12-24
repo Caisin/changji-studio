@@ -1,3 +1,4 @@
+import { catalog } from './taskFlow'
 import {
   add,
   addGroup,
@@ -308,7 +309,36 @@ export function preview(db: DB, bundle: Bundle): Preview {
         continue
       }
       t.end = r.结束日期 || t.day
-      t.step = r.工序 || ''
+      t.step = r.工序 || r.任务名称 || ''
+      if (r.任务类型) {
+        if (r.任务类型.length > 32 || /[\r\n]/.test(r.任务类型)) {
+          warnings.push('已忽略无效任务类型 · ' + p.title)
+        } else {
+          t.taskType = r.任务类型
+          if (!catalog(b).some((n) => n.toLowerCase() === t.taskType!.toLowerCase()))
+            b.taskTypes = [...catalog(b), t.taskType]
+        }
+      }
+      if (
+        r.提交时间 &&
+        !Number.isNaN(Date.parse(r.提交时间)) &&
+        r.提交人 &&
+        (r.提交说明 || r.成果位置 || r.交付文件)
+      ) {
+        t.submission = {
+          by: r.提交人.slice(0, 80),
+          at: new Date(r.提交时间).toISOString(),
+          text: r.提交说明?.slice(0, 2000) || '',
+          location: r.成果位置?.slice(0, 2048) || '',
+          feedback: r.验收意见?.slice(0, 2000) || undefined,
+          reviewedAt: r.验收时间?.slice(0, 80) || undefined,
+        }
+        if (r.交付文件)
+          t.submission.text = ('原附件（仅文件名） · ' + r.交付文件 + '\n' + t.submission.text).slice(
+            0,
+            2000,
+          )
+      }
       if (r.起始集 || r.结束集) {
         if (
           !Number.isInteger(+r.起始集) ||

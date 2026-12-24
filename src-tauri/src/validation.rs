@@ -51,6 +51,9 @@ struct Project {
 #[allow(dead_code)]
 #[derive(Deserialize)]
 struct Task {
+    #[serde(rename = "taskType")]
+    task_type: Option<String>,
+    submission: Option<Submission>,
     end: Option<String>,
     hours: Option<f64>,
     step: Option<String>,
@@ -72,6 +75,23 @@ struct Task {
     #[serde(rename = "formerAssignee")]
     former_assignee: Option<String>,
 }
+#[derive(Deserialize)]
+struct Submission {
+    text: String,
+    location: String,
+    at: String,
+    by: String,
+    feedback: Option<String>,
+    #[serde(rename = "reviewedAt")]
+    reviewed_at: Option<String>,
+    file: Option<Delivery>,
+}
+#[derive(Deserialize)]
+struct Delivery {
+    id: String,
+    name: String,
+    size: u64,
+}
 #[allow(dead_code)]
 #[derive(Deserialize)]
 struct Mark {
@@ -87,6 +107,8 @@ struct Log {
 #[allow(dead_code)]
 #[derive(Deserialize)]
 struct Workspace {
+    #[serde(rename = "taskTypes", default)]
+    task_types: Vec<String>,
     groups: Vec<Group>,
     #[serde(default)]
     members: Vec<Member>,
@@ -168,9 +190,47 @@ pub fn check(db: &Value) -> Result<()> {
             "成员重复或所属分组无效"
         );
     }
+    let valid_type = |s: &str| {
+        !s.trim().is_empty() && s.chars().count() <= 32 && !s.chars().any(char::is_control)
+    };
+    let mut names = HashSet::new();
+    for name in &ws.task_types {
+        ensure!(
+            valid_type(name) && names.insert(name.trim().to_lowercase()),
+            "任务类型为空、过长或重复"
+        );
+    }
     let mut task_ids = HashSet::new();
     let ids: HashMap<_, _> = ws.projects.iter().map(|p| (&p.id, p.episodes)).collect();
     for t in &ws.tasks {
+        ensure!(
+            t.task_type.as_deref().is_none_or(valid_type),
+            "任务类型无效"
+        );
+        if let Some(s) = &t.submission {
+            ensure!(
+                (!s.text.trim().is_empty() || !s.location.trim().is_empty() || s.file.is_some())
+                    && s.text.chars().count() <= 2000
+                    && s.location.chars().count() <= 2048
+                    && !s.by.trim().is_empty()
+                    && s.by.len() <= 512
+                    && !s.at.is_empty()
+                    && s.at.len() <= 80
+                    && s.feedback
+                        .as_ref()
+                        .is_none_or(|v| v.chars().count() <= 2000)
+                    && s.reviewed_at.as_ref().is_none_or(|v| v.len() <= 80),
+                "任务提交记录无效"
+            );
+            if let Some(f) = &s.file {
+                ensure!(
+                    Uuid::parse_str(&f.id).is_ok()
+                        && crate::lan::file_name(&f.name).is_ok()
+                        && f.size <= 32 * 1024 * 1024 * 1024,
+                    "交付附件无效"
+                );
+            }
+        }
         ensure!(
             !t.id.is_empty() && task_ids.insert(&t.id),
             "任务编号为空或重复"

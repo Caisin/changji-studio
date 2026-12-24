@@ -1,3 +1,16 @@
+import { ClipboardList } from 'lucide-react'
+import { TaskCenter, TypeEditor, ResultView } from './Tasks'
+import {
+  checkTypes,
+  catalog,
+  pendingReview,
+  taskType,
+  taskName,
+  newTask,
+  statusOf,
+  submitTask,
+  reviewTask,
+} from './taskFlow'
 import { chatDragRouter } from './chatDrag'
 import { useState, useEffect, useRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -64,6 +77,7 @@ import {
   removeMember,
   roster,
   ownerName,
+  quickAssignable,
   dispatch,
   assertAssignments,
   addGroup,
@@ -126,6 +140,7 @@ import { LanPage, useLan, ProjectInvite, MemberPanel, PermissionPage } from './L
 
 const pages = {
   mine: '我的任务',
+  work: '任务中心',
   invite: '通过邀请加入',
   chat: '消息',
   files: '共享目录',
@@ -149,6 +164,7 @@ const pages = {
 type Page = keyof typeof pages
 const icons: Record<Page, LucideIcon> = {
   mine: UserRoundPlus,
+  work: ClipboardList,
   invite: UserRoundPlus,
   chat: MessageCircle,
   files: FolderOpen,
@@ -198,13 +214,23 @@ type Editor =
   | { type: 'week'; group: string; day: string }
   | { type: 'preview'; changes: Change[]; alerts: string[]; act: () => void; previous: Editor | null }
   | { type: 'removeMember'; id: string; target: string }
-  | { type: 'task'; t: Task; newStep?: boolean }
+  | { type: 'task'; t: Task; newStep?: boolean; create?: boolean }
+  | { type: 'taskTypes'; names: string[] }
+  | { type: 'deliverTask'; t: Task; text: string; location: string; attach: boolean }
+  | { type: 'reviewTask'; t: Task; feedback: string }
   | { type: 'import'; preview: Preview; source: string }
   | { type: 'recycle'; id: string; previous: Editor | null }
   | { type: 'confirm'; title: string; body: string; act: () => void }
 type Filter = 'all' | 'soon' | 'late' | 'urgent'
 const colors = ['#7356e8', '#2386ca', '#1b9b79', '#d58924', '#da5363']
-const teamStatus = (t: Task) => (t.done ? '已完成' : t.group[0] === 'a' ? '制作中' : '剪辑中')
+const teamStatus = (t: Task) =>
+  statusOf(t) === '进行中'
+    ? t.taskType
+      ? '进行中'
+      : t.group[0] === 'a'
+        ? '制作中'
+        : '剪辑中'
+    : statusOf(t)
 const matches = (p: Project, f: Filter) =>
   f === 'all' ||
   (f === 'urgent' && p.stage === 'active' && left(p) <= 7) ||
@@ -395,7 +421,7 @@ function App({
     try {
       await fn()
     } catch (e) {
-      toast(String(e))
+      toast(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
       lock.current = false
@@ -595,7 +621,7 @@ function App({
         }
       })
       .catch((e) => {
-        if (!cancelled) toast(String(e))
+        if (!cancelled) toast(e instanceof Error ? e.message : String(e))
       })
     return () => {
       cancelled = true
@@ -696,6 +722,38 @@ function App({
   const groupColors = new Map(db.groups.map((g, i) => [g.id, i % colors.length]))
   const directorName = (p: Project) => p.formerDirector || gn(p.dir)
   const tasks = (p: Project) => db.tasks.filter((t) => t.pid === p.id)
+  const assignable = active.filter((p) => can(p.id, 'assign'))
+  const workGroups = dispatchDb.groups.filter((g) => /^[ae]/.test(g.id))
+  const workPids = new Set(all.filter((p) => p.stage !== 'discard').map((p) => p.id))
+  const pendingCount = !remote
+    ? db.tasks.filter((t) => pendingReview(t) && workPids.has(t.pid)).length
+    : 0
+  const maySubmit = (t: Task) =>
+    !t.done &&
+    !pendingReview(t) &&
+    find(t.pid)?.stage === 'active' &&
+    (!remote || !!(shared.data?.mine.includes(t.id) && can(t.pid, 'report')))
+  const deliverTask = (t: Task) =>
+    edit({
+      type: 'deliverTask',
+      t,
+      text: t.submission?.text || '',
+      location: t.submission?.location || '',
+      attach: false,
+    })
+  const inspectTask = (t: Task) => edit({ type: 'task', t: { ...t } })
+  function assignTask(pid: string) {
+    const p = pid ? assignable.find((x) => x.id === pid) : assignable[0]
+    if (!p) return toast('请选择可派单的制作中项目，剧本池中的项目请先分配导演')
+    if (!workGroups.length) return toast('请先在工作室设置中添加资产组或剪辑组')
+    const group = workGroups[0].id
+    edit({
+      type: 'task',
+      newStep: true,
+      create: true,
+      t: newTask(p.id, group, catalog(dispatchDb)[0] || ''),
+    })
+  }
   const delivered = all.filter((p) => ['film', 'done'].includes(p.stage))
   const films = delivered.filter((p) => !p.hidden)
   const query = search.toLowerCase().trim()
@@ -764,6 +822,7 @@ function App({
         {!fold && (
           <>
             {pages[key]}
+            {key === 'work' && pendingCount > 0 && <small>{pendingCount}</small>}
             {key === 'chat' && !!lan.status?.unread && <small>{lan.status.unread}</small>}
             {key === 'lan' && lan.status?.online && (
               <span
@@ -1332,7 +1391,14 @@ function App({
     const paste = (d: string) => {
       if (!clip || clip.group !== scope || !find(clip.pid) || !display(find(clip.pid)))
         return toast('请先在当前组复制项目')
-      commit('已粘贴排期', (b) => b.tasks.push({ ...relocate(clip, d), id: uid() }))
+      commit('已粘贴排期', (b) =>
+        b.tasks.push({
+          ...relocate(clip, d),
+          id: uid(),
+          done: !remote && !clip.submission && clip.done,
+          submission: undefined,
+        }),
+      )
     }
     const copy = (p: Project, d: string, t?: Task) => {
       setClip(t || { id: uid(), group: scope, pid: p.id, day: d, done: false, notes: '' })
@@ -1802,7 +1868,7 @@ function App({
               {row(
                 Database,
                 '完整备份',
-                '将当前项目数据和已关联文件复制到新备份目录。',
+                '包含项目、已关联文件和当前任务交付附件。自动快照不重复复制交付附件。',
                 '创建备份',
                 () =>
                   run(async () => {
@@ -2339,11 +2405,160 @@ function App({
           移除标注
         </button>,
       )
+    if (e.type === 'taskTypes') {
+      return modal(
+        '管理任务类型',
+        <TypeEditor names={e.names} update={(names) => edit({ ...e, names })} />,
+        () =>
+          commit('更新任务类型', (b) => {
+            b.taskTypes = checkTypes(e.names)
+          }),
+      )
+    }
+    if (e.type === 'deliverTask') {
+      const t = e.t
+      const submit = () => {
+        if (!maySubmit(t)) return toast('当前任务不可提交，请刷新')
+        if (!e.attach && !e.text.trim() && !e.location.trim())
+          return toast('请填写提交说明、成果位置或附上文件')
+        if (!remote && !e.attach)
+          return commit('提交任务 · ' + taskName(t), (b) =>
+            submitTask(
+              b.tasks.find((v) => v.id === t.id)!,
+              e.text,
+              e.location,
+              '管理员',
+            ),
+          )
+        return run(async () => {
+          if (remote && (!shared.data || shared.conflict)) throw Error('工作室已更新，请刷新后重试')
+          const result = await command<{ ok: boolean } | null>('task_submit', {
+            id: remote?.id || '',
+            pid: t.pid,
+            task: t.id,
+            rev: remote ? shared.data!.rev : db.rev,
+            text: e.text,
+            location: e.location,
+            attach: e.attach,
+          })
+          if (!result) return
+          if (!result.ok) throw Error('工作室未确认提交')
+          if (remote) await shared.refresh(true)
+          else apply(await io<View>('load'))
+          edit(null)
+          toast('任务已提交，等待管理员验收')
+        })
+      }
+      return modal(
+        '提交任务',
+        <>
+          <b>
+            {find(t.pid).title} · {taskName(t)}
+          </b>
+          <small>
+            {taskType(t)} · {gn(t.group)} · {t.day} 至 {t.end || t.day}
+          </small>
+          {t.notes && <p>任务备注 · {t.notes}</p>}
+          {t.submission?.feedback && <p className="notice">退回意见 · {t.submission.feedback}</p>}
+          <label>
+            提交说明
+            <textarea
+              rows={4}
+              value={e.text}
+              maxLength={2000}
+              placeholder="本次完成的内容、集数或版本"
+              onChange={(v) => edit({ ...e, text: v.target.value })}
+            />
+          </label>
+          <label>
+            成果链接或共享路径
+            <input
+              value={e.location}
+              maxLength={2048}
+              placeholder="填写管理员可访问的地址或共享文件位置"
+              onChange={(v) => edit({ ...e, location: v.target.value })}
+            />
+          </label>
+          {native && !example && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={e.attach}
+                onChange={(v) => edit({ ...e, attach: v.target.checked })}
+              />
+              附上一个成果文件，选择后直接提交给工作室管理员
+            </label>
+          )}
+          <small>
+            提交后进入待验收，验收通过才计为完成。
+            {e.attach ? '文件将保存到管理端的「任务交付」目录。' : '可填写说明或成果位置。'}
+          </small>
+        </>,
+        submit,
+        e.attach ? '选择文件并提交' : '提交验收',
+      )
+    }
+    if (e.type === 'reviewTask' || (e.type === 'task' && !remote && pendingReview(e.t))) {
+      const t = e.t
+      const feedback = e.type === 'reviewTask' ? e.feedback : ''
+      const review = (ok: boolean) =>
+        commit((ok ? '验收通过' : '退回修改') + ' · ' + taskName(t), (b) =>
+          reviewTask(
+            b.tasks.find((v) => v.id === t.id)!,
+            ok,
+            feedback,
+          ),
+        )
+      return modal(
+        '验收任务',
+        <>
+          <b>
+            {find(t.pid).title} · {taskName(t)}
+          </b>
+          <p>
+            {gn(t.group)} · {ownerName(db, t)} · {scopeLabel(t) || taskType(t)}
+          </p>
+          {t.notes && <p>{t.notes}</p>}
+          <ResultView task={t} admin toast={toast} />
+          <label>
+            验收意见
+            <textarea
+              value={feedback}
+              maxLength={2000}
+              placeholder="退回时请填写需要修改的内容"
+              onChange={(v) => edit({ type: 'reviewTask', t, feedback: v.target.value })}
+            />
+          </label>
+        </>,
+        () => review(true),
+        '验收通过',
+        false,
+        <button type="button" className="danger" onClick={() => review(false)}>
+          退回修改
+        </button>,
+      )
+    }
     if (e.type === 'task') {
       const t = e.t
+      const sendButton = !e.newStep && maySubmit(t) && (
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            const original = db.tasks.find((v) => v.id === t.id)
+            if (!original || JSON.stringify(original) !== JSON.stringify(t))
+              return toast('请先保存当前修改，再提交任务')
+            deliverTask(original)
+          }}
+        >
+          提交任务
+        </button>
+      )
+      const result = <ResultView task={t} admin={!remote} toast={toast} />
       if (
         remote &&
         !can(t.pid, 'assign') &&
+        maySubmit(t) &&
         can(t.pid, 'report') &&
         shared.data?.mine?.includes(t.id) &&
         find(t.pid).stage === 'active'
@@ -2357,16 +2572,8 @@ function App({
             <p>
               {t.day} {t.end && '至 ' + t.end}　{scopeLabel(t)}　{t.hours ?? 1} 小时
             </p>
-            <label>
-              任务状态
-              <select
-                value={+t.done}
-                onChange={(ev) => edit({ ...e, t: { ...t, done: ev.target.value === '1' } })}
-              >
-                <option value="0">进行中</option>
-                <option value="1">已完成</option>
-              </select>
-            </label>
+            {result}
+            <p>任务状态 · {statusOf(t)}</p>
             <label>
               任务备注
               <textarea
@@ -2384,9 +2591,14 @@ function App({
               ),
             ),
           '同步进度',
+          false,
+          sendButton,
         )
       }
-      if (remote && (!can(t.pid, 'assign') || find(t.pid).stage !== 'active'))
+      if (
+        remote &&
+        (pendingReview(t) || t.done || !can(t.pid, 'assign') || find(t.pid).stage !== 'active')
+      )
         return modal(
           '任务详情',
           <>
@@ -2400,6 +2612,7 @@ function App({
               {ownerName(db, t)}　{helperNames(db, t)}　{t.hours ?? 1} 小时
             </p>
             <p>{t.notes || '暂无备注'}</p>
+            {result}
             <p>当前任务仅可查看。</p>
           </>,
           () => edit(null),
@@ -2407,9 +2620,29 @@ function App({
         )
       const change = (a: Partial<Task>) => edit({ ...e, t: { ...t, ...a } })
       return modal(
-        (e.newStep ? '新增工序 · ' : '') + gn(t.group) + ' · ' + find(t.pid).title,
+        e.create
+          ? '分配任务'
+          : (e.newStep ? '新增工序 · ' : '') + gn(t.group) + ' · ' + find(t.pid).title,
         <>
+          {!e.newStep && result}
+          {e.create && (
+            <label>
+              所属项目
+              <select
+                value={t.pid}
+                onChange={(ev) => change({ pid: ev.target.value, fromEp: undefined, toEp: undefined })}
+              >
+                {assignable.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title} · {p.episodes} 集
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <TaskFields
+            creating={!!e.create}
+            admin={!remote}
             db={dispatchDb}
             t={t}
             change={change}
@@ -2433,6 +2666,7 @@ function App({
                       ...t,
                       id: uid(),
                       step: '',
+                      submission: undefined,
                       done: false,
                       notes: '',
                       formerAssignee: undefined,
@@ -2456,22 +2690,36 @@ function App({
                 <Copy />
                 复制任务
               </button>
+              {sendButton}
               <small>新工序沿用当前分工和排期，原任务保持不变。</small>
             </div>
           )}
         </>,
         () =>
-          commit((e.newStep ? '新增工序' : '更新任务') + ' · ' + find(t.pid).title, (b) => {
-            if (e.newStep) {
-              if (!t.step?.trim()) throw Error('请先填写新工序名称')
-              b.tasks.push(t)
-            } else
-              Object.assign(
-                b.tasks.find((x) => x.id === t.id)!,
-                t,
+          commit(
+            (e.create ? '分配任务' : e.newStep ? '新增工序' : '更新任务') + ' · ' + find(t.pid).title,
+            (b) => {
+              const type = checkTypes([t.taskType ?? taskType(t)])[0]
+              t.taskType = type
+              t.step = t.step?.trim() || ''
+              if (
+                !remote &&
+                !catalog(b).includes(type) &&
+                db.tasks.find((v) => v.id === t.id)?.taskType !== type
               )
-          }),
-        e.newStep ? '创建工序' : '保存',
+                b.taskTypes = checkTypes([...catalog(b), type])
+              if (e.newStep) {
+                if (!t.step && e.create) t.step = type + '任务'
+                if (!t.step?.trim()) throw Error('请先填写新工序名称')
+                b.tasks.push(t)
+              } else
+                Object.assign(
+                  b.tasks.find((x) => x.id === t.id)!,
+                  t,
+                )
+            },
+          ),
+        e.create ? '确认派单' : e.newStep ? '创建工序' : '保存',
         true,
         !remote && !e.newStep && (
           <button
@@ -2645,7 +2893,7 @@ function App({
           <div className="formgrid two">
             {(['a', 'e'] as const).map((k) => {
               const allTasks = currentTasks.filter((t) => t.group.startsWith(k))
-              const ts = allTasks.filter((t) => !t.done)
+              const ts = allTasks.filter(quickAssignable)
               const which = e[k] ?? ts[0]?.group ?? ''
               const key = k === 'a' ? 'aOwner' : 'eOwner'
               const chosen = e[key] ?? (ts[0]?.assignee || '')
@@ -2723,21 +2971,42 @@ function App({
             onChange={(v) => patch({ notes: v.target.value })}
           />
         </label>
-        {remote && currentTasks.length > 0 && (
+        {!e.isNew && mayAssign && p.stage === 'active' && (
+          <div className="row">
+            <button
+              type="button"
+              className="lite"
+              onClick={() => {
+                if (
+                  JSON.stringify(p) !== JSON.stringify(find(p.id)) ||
+                  [e.a, e.e, e.aOwner, e.eOwner].some((v) => v !== undefined)
+                )
+                  return toast('请先保存项目修改，再分配任务')
+                assignTask(p.id)
+              }}
+            >
+              分配任务
+            </button>
+            <small>可单独分配顺场或自定义任务</small>
+          </div>
+        )}
+        {!e.isNew && currentTasks.some((t) => t.group !== 's') && (
           <div className="projectTasks">
             <b>
               {can(p.id, 'team') ? '团队任务' : '我的任务'} · {currentTasks.length}
             </b>
-            {currentTasks.map((t) => (
-              <button type="button" key={t.id} onClick={() => edit({ type: 'task', t: { ...t } })}>
-                {t.day}
-                <span>
-                  {gn(t.group)} · {t.step || '制作任务'} · {ownerName(db, t)} {scopeLabel(t)}
-                </span>
-                <small>{t.done ? '已完成' : '进行中'}</small>
-                <ChevronRight />
-              </button>
-            ))}
+            {currentTasks
+              .filter((t) => t.group !== 's')
+              .map((t) => (
+                <button type="button" key={t.id} onClick={() => edit({ type: 'task', t: { ...t } })}>
+                  {t.day}
+                  <span>
+                    {gn(t.group)} · {scopeLabel(t) || taskName(t)} · {ownerName(db, t)}
+                  </span>
+                  <small>{statusOf(t)}</small>
+                  <ChevronRight />
+                </button>
+              ))}
           </div>
         )}
         {!remote &&
@@ -2868,6 +3137,7 @@ function App({
           {nav('pool')}
           {nav('active')}
           {nav('plan')}
+          {nav('work')}
 
           {nav('a')}
           {nav('e')}
@@ -3066,6 +3336,7 @@ function App({
                   shared={shared}
                   lan={lan}
                   toast={toast}
+                  submitTask={deliverTask}
                   memberView={page}
                   setMemberView={go}
                   current={remote.id}
@@ -3138,6 +3409,16 @@ function App({
               ) : (
                 <LanPage db={db} lan={lan} toast={toast} />
               )
+            ) : page === 'work' ? (
+              <TaskCenter
+                db={db}
+                admin={!remote}
+                manage={() => edit({ type: 'taskTypes', names: [...catalog(db)] })}
+                create={!remote || assignable.length ? assignTask : undefined}
+                inspect={inspectTask}
+                deliver={deliverTask}
+                canSubmit={maySubmit}
+              />
             ) : page === 'home' ? (
               dashboard()
             ) : ['plan', 'a', 'e', 'film'].includes(page) ? (

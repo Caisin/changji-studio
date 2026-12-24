@@ -13,7 +13,9 @@ use wire::{Channel, Identity};
 mod chat;
 pub mod client;
 mod config;
+pub(crate) mod delivery;
 mod files;
+pub(crate) use files::name as file_name;
 mod hub;
 pub(crate) use hub::Hub;
 mod invite;
@@ -276,6 +278,9 @@ impl Lan {
         }
         if matches!(op, "chat" | "chat_batch" | "chat_offer" | "chat_receipt") {
             return ch.send(self.receive_chat(&peer, &req)?);
+        }
+        if op == "task_submit" {
+            return self.serve_delivery(ch, req, epoch);
         }
         if op == "join" {
             return ch.send(self.redeem(&peer, ip, &req)?);

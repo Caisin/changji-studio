@@ -318,7 +318,7 @@ fn loopback_share_transfer_and_scoped_tasks() -> Result<()> {
     );
     assert_eq!(
         a.action("tasks", payload.clone(), vec![])?["stats"]["completed"],
-        1
+        0
     );
     other.action("join", accept.clone(), vec![])?;
     other.action("join", accept.clone(), vec![])?;
@@ -566,7 +566,11 @@ fn studio_switch_keeps_authenticated_reports_live_and_isolated() -> Result<()> {
         b.store.lock().unwrap().load()?.db["tasks"][0]["notes"],
         "原始"
     );
-    assert_eq!(tasks(&a.key.id)?["stats"]["completed"], 1);
+    assert_eq!(tasks(&a.key.id)?["stats"]["completed"], 0);
+    assert_eq!(
+        store.load()?.db["tasks"][0]["submission"]["text"],
+        "在后台完成甲"
+    );
     client.remember(Ipv4Addr::LOCALHOST, &b.key.id, "海岸")?;
     assert!(tasks(&b.key.id).is_err());
     authorize(&b)?;
@@ -578,7 +582,11 @@ fn studio_switch_keeps_authenticated_reports_live_and_isolated() -> Result<()> {
     assert_eq!(next["projects"][0]["title"], "海岸");
     app.manage("open", key, "main")?;
     report(&b.key.id, &next["rev"], "在后台完成乙")?;
-    assert_eq!(tasks(&b.key.id)?["stats"]["completed"], 1);
+    assert_eq!(tasks(&b.key.id)?["stats"]["completed"], 0);
+    assert_eq!(
+        b.store.lock().unwrap().load()?.db["tasks"][0]["submission"]["text"],
+        "在后台完成乙"
+    );
     assert_eq!(store.load()?.db["tasks"][0]["notes"], "在后台完成甲");
     app.manage("open", "main", key)?;
     assert_eq!(
@@ -599,8 +607,16 @@ fn studio_switch_keeps_authenticated_reports_live_and_isolated() -> Result<()> {
         .test_port
         .store(primary.test_port.load(SeqCst), SeqCst);
     assert_eq!(reopened.net().unwrap().key.id, b.key.id);
-    assert_eq!(tasks(&a.key.id)?["stats"]["completed"], 1);
-    assert_eq!(tasks(&b.key.id)?["stats"]["completed"], 1);
+    assert_eq!(tasks(&a.key.id)?["stats"]["completed"], 0);
+    assert_eq!(
+        store.load()?.db["tasks"][0]["submission"]["text"],
+        "在后台完成甲"
+    );
+    assert_eq!(tasks(&b.key.id)?["stats"]["completed"], 0);
+    assert_eq!(
+        b.store.lock().unwrap().load()?.db["tasks"][0]["submission"]["text"],
+        "在后台完成乙"
+    );
     primary.profile("主机", false)?;
     Ok(())
 }
@@ -1667,5 +1683,88 @@ fn chat_group_files_relay_after_restart_and_nested_download() -> Result<()> {
     assert_eq!(save(&d, &child, out.path())?["source"], "本机副本");
     assert!(save(&d, &get_folder, out.path()).is_err());
     assert!(!out.path().join("素材").exists());
+    Ok(())
+}
+
+#[test]
+fn task_delivery_checks_grants_revision_and_persists_attachment() -> Result<()> {
+    let (home, mut store, mut db, _) = crate::tests::fixture()?;
+    db["projects"][0]["dir"] = json!("d0");
+    db["projects"][0]["stage"] = json!("active");
+    db["members"] = json!([{"id":"m1","name":"夏雨","group":"a0"}]);
+    db["taskTypes"] = json!(["资产", "剪辑", "顺场", "混音"]);
+    db["tasks"] = json!([
+        {"id":"t1","assignee":"m1","pid":"p1","group":"a0","day":"2026-02-09","done":false,"notes":"布景","step":"首集","taskType":"顺场"},
+        {"id":"t2","pid":"p1","group":"a0","day":"2026-02-12","done":false,"notes":"未授权"}
+    ]);
+    store.commit(db, None, None)?;
+    let host = node(home.path())?;
+    let clientdir = tempfile::tempdir()?;
+    let client = node(clientdir.path())?;
+    host.config.lock().unwrap().save(Contact {
+        id: client.key.id.clone(),
+        alias: "小夏".into(),
+        member: "m1".into(),
+        access: 0,
+        inbox: false,
+    })?;
+    host.invite_action("add_members", &json!({"pid":"p1","members":["m1"]}))?;
+    for n in [&client, &host] {
+        n.config.lock().unwrap().online = true
+    }
+    chat_route(&client, &host)?;
+    let view = || client.action("shared_view", json!({"id":host.key.id}), vec![]);
+    let first = view()?;
+    assert_eq!(first["mine"], json!(["t1"]));
+    assert_eq!(store.load()?.db["taskTypes"][3], "混音");
+    assert_eq!(first["db"]["tasks"][0]["taskType"], "顺场");
+    assert!(client.action("shared_save",json!({"id":host.key.id,"pid":"p1","rev":first["rev"],"fields":{},"tasks":[{"id":"t1","done":true}]}),vec![]).is_err());
+    let bytes = vec![7u8; wire::CHUNK * 2 + 4];
+    let path = clientdir.path().join("样片.mov");
+    fs::write(&path, &bytes)?;
+    let submit = |task: &str, rev: &Value, attach: bool| {
+        client.action("task_submit",json!({"id":host.key.id,"pid":"p1","task":task,"text":"校对稿","location":"","attach":attach,"rev":rev,"by":"伪造"}),if attach{vec![path.clone()]}else{vec![]})
+    };
+    assert!(submit("t2", &first["rev"], true).is_err());
+    assert!(submit("t1", &json!("stale"), true).is_err());
+    assert!(!home.path().join("任务交付").exists());
+    submit("t1", &first["rev"], true)?;
+    assert!(submit("t1", &view()?["rev"], false).is_err());
+    let mut saved = store.load()?.db;
+    let task = &mut saved["tasks"][0];
+    assert_eq!(task["notes"], "布景");
+    assert_eq!(task["done"], false);
+    assert_eq!(task["submission"]["by"], "夏雨");
+    let id = text(&task["submission"]["file"], "id")?;
+    assert_eq!(
+        fs::read(home.path().join("任务交付").join(id).join("样片.mov"))?,
+        bytes
+    );
+    task["submission"]["feedback"] = json!("调整");
+    store.commit(saved, None, None)?;
+    assert!(submit("t1", &first["rev"], false).is_err());
+    submit("t1", &view()?["rev"], false)?;
+    let mut saved = store.load()?.db;
+    assert!(saved["tasks"][0]["submission"]["feedback"].is_null());
+    saved["tasks"][0]["done"] = json!(true);
+    store.commit(saved, None, None)?;
+    assert!(submit("t1", &view()?["rev"], false).is_err());
+    host.action("task_submit",json!({"pid":"p1","task":"t2","rev":store.load()?.db["rev"],"text":"","location":"","attach":true}),vec![path])?;
+    assert_eq!(
+        store.load()?.db["tasks"][1]["submission"]["file"]["name"],
+        "样片.mov"
+    );
+    let backup = tempfile::tempdir()?;
+    let state = store.load()?;
+    crate::write_snapshot(&state, backup.path(), Some(home.path()))?;
+    let other = tempfile::tempdir()?;
+    let other_host = node(other.path())?;
+    let mut other_store = other_host.store.lock().unwrap();
+    other_store.restore_checked(backup.path())?;
+    let id = text(&state.db["tasks"][1]["submission"]["file"], "id")?;
+    let file = Path::new("任务交付").join(id).join("样片.mov");
+    assert_eq!(fs::read(other.path().join(&file))?, bytes);
+    fs::write(backup.path().join(file), b"changed")?;
+    assert!(other_store.restore_checked(backup.path()).is_err());
     Ok(())
 }

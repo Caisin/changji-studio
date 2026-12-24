@@ -1,3 +1,5 @@
+import { TypeField } from './Tasks'
+import { statusOf } from './taskFlow'
 import { useState, useEffect } from 'react'
 import { AlertCircle, ArchiveRestore } from 'lucide-react'
 import {
@@ -175,29 +177,68 @@ export function TaskFields({
   t,
   change,
   split,
+  creating,
+  admin,
 }: {
+  creating: boolean
+  admin: boolean
   db: DB
   t: Task
   change: (patch: Partial<Task>) => void
   split?: (n: number) => void
 }) {
   const p = db.projects.find((p) => p.id === t.pid)!
+  const [manualGroup, setManualGroup] = useState(false)
   const [cut, setCut] = useState('')
   const people = roster(db, t.group)
   const alerts = conflicts(db, t)
   const count = (t.toEp || p.episodes) - (t.fromEp || 1)
   return (
     <>
+      <TypeField
+        db={db}
+        t={t}
+        change={(patch) => {
+          if (creating && !manualGroup && !t.assignee && !t.helpers?.length) {
+            const kind =
+              patch.taskType === '资产'
+                ? 'a'
+                : ['剪辑', '顺场'].includes(patch.taskType || '')
+                  ? 'e'
+                  : null
+            const preferred = kind && db.groups.find((g) => g.id.startsWith(kind))
+            if (preferred && !t.group.startsWith(kind)) return change({ ...patch, group: preferred.id })
+          }
+          change(patch)
+        }}
+      />
+      <label>
+        执行小组
+        <select
+          value={t.group}
+          onChange={(e) => {
+            setManualGroup(true)
+            const group = e.target.value
+            change({
+              group,
+              assignee: undefined,
+              helpers: [],
+              formerAssignee: undefined,
+              formerHelpers: undefined,
+            })
+          }}
+        >
+          {isPending(t.group) && <option value={t.group}>待分配</option>}
+          {db.groups
+            .filter((g) => (creating ? /^[ae]/.test(g.id) : g.id.startsWith(t.group[0])))
+            .map((g) => (
+              <option value={g.id} key={g.id}>
+                {g.name}
+              </option>
+            ))}
+        </select>
+      </label>
       <div className="formgrid">
-        <label>
-          工序
-          <input
-            value={t.step || ''}
-            maxLength={60}
-            placeholder={t.group[0] === 'a' ? '如 场景设计' : '如 粗剪'}
-            onChange={(e) => change({ step: e.target.value })}
-          />
-        </label>
         <label>
           起始集
           <input
@@ -286,10 +327,14 @@ export function TaskFields({
         </label>
         <label>
           任务状态
-          <select value={+t.done} onChange={(e) => change({ done: !!+e.target.value })}>
-            <option value="0">{t.group[0] === 'a' ? '制作中' : '剪辑中'}</option>
-            <option value="1">已完成</option>
-          </select>
+          {admin && !t.submission ? (
+            <select value={+t.done} onChange={(e) => change({ done: !!+e.target.value })}>
+              <option value="0">{t.group[0] === 'a' ? '制作中' : '剪辑中'}</option>
+              <option value="1">已完成</option>
+            </select>
+          ) : (
+            <strong>{statusOf(t)}</strong>
+          )}
         </label>
       </div>
       {people.some((m) => m.id !== t.assignee) && (
@@ -325,7 +370,7 @@ export function TaskFields({
         任务备注
         <textarea value={t.notes} onChange={(e) => change({ notes: e.target.value })} />
       </label>
-      {!!split && !t.done && count > 0 && (
+      {!!split && !t.done && !t.submission && count > 0 && (
         <div className="splitter">
           <label>
             在第

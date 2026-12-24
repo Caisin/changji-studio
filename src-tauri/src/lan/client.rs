@@ -180,6 +180,8 @@ impl Lan {
         let id = v["id"].as_str().unwrap_or("");
         match op {
             "status" => return Ok(self.status()),
+            "task_submit" => return self.send_delivery(&v, &chosen),
+            "task_reveal" => return self.reveal_delivery(&v),
             op if op.starts_with("chat_") => return self.chat_action(op, &v, &chosen),
             "list_own" => {
                 return files::list(&files::walk(
@@ -459,6 +461,11 @@ pub async fn network(
                 .pick_files()
                 .await
         }
+        "task_submit" if payload["attach"] == true => rfd::AsyncFileDialog::new()
+            .set_title("选择一个成果文件并提交任务")
+            .pick_file()
+            .await
+            .map(|v| vec![v]),
         "chat_file" => rfd::AsyncFileDialog::new()
             .set_title("分享文件到当前会话")
             .pick_file()

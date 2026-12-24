@@ -4,9 +4,40 @@ const SUMS: &str = "文件校验.json";
 const AUTO: &str = "自动备份";
 const KEEP: usize = 7;
 
+fn products(db: &Value) -> Result<HashMap<String, PathBuf>> {
+    let mut result = HashMap::new();
+    if db["backupProducts"] == true {
+        for task in db["tasks"].as_array().context("任务列表损坏")? {
+            let file = &task["submission"]["file"];
+            if file.is_null() {
+                continue;
+            }
+            let id = Uuid::parse_str(text(file, "id")?)?.to_string();
+            let name = lan::file_name(text(file, "name")?)?;
+            let path = Path::new(lan::delivery::PRODUCTS).join(&id).join(name);
+            ensure!(
+                result.insert(format!("@product-{id}"), path).is_none(),
+                "交付附件编号重复"
+            );
+        }
+    }
+    Ok(result)
+}
+pub fn copy_products(db: &Value, from: &Path, to: &Path) -> Result<()> {
+    for path in products(db)?.values() {
+        let src = resolve(from, path)?;
+        let dst = resolve(to, path)?;
+        transfer(&src, &dst)?;
+        ensure!(fingerprint(&src)? == fingerprint(&dst)?, "交付文件校验失败");
+    }
+    Ok(())
+}
 fn checks(folder: &Path, state: &State) -> Result<HashMap<String, String>> {
     let mut sums = HashMap::new();
     for (id, path) in index(&state.db)? {
+        sums.insert(id, fingerprint(&resolve(folder, &path)?)?);
+    }
+    for (id, path) in products(&state.db)? {
         sums.insert(id, fingerprint(&resolve(folder, &path)?)?);
     }
     sums.insert("@manifest".into(), fingerprint(&folder.join(MANIFEST))?);
@@ -103,6 +134,8 @@ impl Store {
     pub fn restore_checked(&mut self, folder: &Path) -> Result<Value> {
         // Never depend on being able to open the live database to recover it.
         let mut state = read_backup(folder).context("备份未通过完整性检查，原工作室未更改")?;
+        copy_products(&state.db, folder, &self.home)?;
+        state.db.as_object_mut().unwrap().remove("backupProducts");
         state.db.as_object_mut().unwrap().remove("backupChecks");
         let previous = self.load().ok();
         state.db["rev"] = json!(
