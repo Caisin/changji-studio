@@ -1,0 +1,271 @@
+.attachmentRow > button:first-child {
+  flex: 1;
+  justify-content: flex-start;
+  gap: 12px;
+}
+.attachmentRow b,
+.fcNode span,
+.fcColumns button span,
+.fcTrail span,
+.fcFrame header b {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  display: block;
+  font-weight: 500;
+}
+.attachmentRow > button:first-child svg {
+  width: 30px;
+  height: 30px;
+}
+.fcFolder,
+.attachmentRow button:first-child .fcFolder,
+.fcNode button:nth-child(2) svg {
+  color: #f3ab33;
+  fill: #ffcc65;
+  stroke-width: 1.3;
+}
+.folderDialog {
+  border: 0;
+  border-radius: 16px;
+  padding: 0;
+  width: min(952px, 94vw);
+  height: min(650px, 86vh);
+  color: var(--ink);
+  box-shadow: 0 20px 72px #1e25453b;
+  overflow: hidden;
+}
+.folderDialog::backdrop {
+  background: #161c3645;
+  backdrop-filter: blur(2px);
+}
+.fcFrame,
+.fcBody > section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.fcFrame header,
+.fcTools,
+.fcTrail,
+.fcTools label,
+.fcFrame footer,
+.fcNode,
+.fcEmpty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.fcFrame header {
+  padding: 17px 22px;
+  border-bottom: 1px solid var(--line);
+  gap: 14px;
+}
+.fcFrame header > div {
+  flex: 1;
+  min-width: 0;
+}
+.fcFrame header b {
+  font-size: 17px;
+  font-weight: 650;
+  margin-bottom: 5px;
+}
+.fcFrame header small,
+.fcFrame footer {
+  color: #80899e;
+  font-size: 12px;
+}
+.fcMark {
+  width: 42px;
+  height: 42px;
+  color: #e9a123;
+  background: #fff5de;
+  border-radius: 11px;
+  padding: 8px;
+  fill: #ffd469;
+}
+.fcBody {
+  display: grid;
+  grid-template-columns: minmax(172px, 23%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+}
+.fcBody nav {
+  padding: 20px 10px;
+  overflow: auto;
+  background: #f8f9fc;
+  border-right: 1px solid var(--line);
+}
+.fcBody nav strong {
+  font-size: 12px;
+  color: #8790a4;
+  display: block;
+  margin: 0 12px 12px;
+}
+.fcNode {
+  height: 37px;
+  gap: 1px;
+  border-radius: 7px;
+  color: #4c556e;
+  margin: 2px 0;
+  padding-right: 7px;
+}
+.fcNode[data-active='true'] {
+  background: #eae6ff;
+  color: var(--purple);
+}
+.fcNode:hover,
+.fcItems .fcColumns:hover {
+  background: #f2f3fc;
+}
+.fcNode button {
+  height: 100%;
+  font-size: 13px;
+}
+.fcNode button:first-child {
+  width: 22px;
+  color: #83899e;
+  flex-shrink: 0;
+}
+.fcNode button:first-child svg,
+.fcTrail svg {
+  width: 14px;
+}
+.fcNode button:nth-child(2) {
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 0;
+}
+.fcTools {
+  padding: 16px 18px 14px;
+  gap: 6px;
+}
+.fcTrail {
+  flex: 1;
+  gap: 4px;
+  overflow: auto;
+  scrollbar-width: none;
+}
+.fcTrail button {
+  font-size: 13px;
+  color: #747e95;
+  flex-shrink: 0;
+}
+.fcTrail span {
+  max-width: 168px;
+}
+.fcTrail button:last-child span {
+  font-weight: 600;
+  color: var(--ink);
+}
+.fcTrail button:hover span,
+.fcColumns button:hover span {
+  color: var(--purple);
+}
+.fcTools label {
+  background: #f5f6fa;
+  padding: 0 10px;
+  gap: 6px;
+  border-radius: 7px;
+  color: #8b91a1;
+}
+.fcTools label svg,
+.fcColumns .icon svg {
+  width: 16px;
+}
+.fcTools input {
+  width: 116px;
+  background: none;
+  font-size: 12px;
+  padding: 8px 0;
+  box-shadow: none;
+  border: 0;
+}
+.fcItems {
+  overflow: auto;
+  flex: 1;
+}
+.fcColumns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 86px 142px 30px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 21px;
+  font-size: 12px;
+  color: #828a9e;
+  border-bottom: 1px solid #eff0f6;
+  height: 35px;
+}
+.fcItems .fcColumns {
+  height: 52px;
+  color: #747e92;
+}
+.fcColumns button:first-child {
+  justify-content: flex-start;
+  min-width: 0;
+  height: 100%;
+  gap: 11px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.fcColumns button:first-child svg {
+  width: 24px;
+  height: 24px;
+}
+.fcEmpty {
+  height: 100%;
+  flex-direction: column;
+  justify-content: center;
+  color: #818aa0;
+  padding: 0 26px;
+  overflow-wrap: anywhere;
+}
+.fcEmpty svg {
+  width: 42px;
+  height: 42px;
+}
+.fcFrame footer {
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding: 12px 22px;
+}
+@media (max-width: 800px) {
+  .fcColumns {
+    grid-template-columns: minmax(0, 1fr) 66px 28px;
+  }
+  .fcColumns > span:nth-child(3) {
+    display: none;
+  }
+  .fcTools input {
+    width: 95px;
+  }
+}
+@media (max-width: 620px) {
+  .fcBody {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fcBody nav {
+    display: none;
+  }
+  .fcFrame header {
+    padding: 12px;
+  }
+  .fcMark {
+    display: none;
+  }
+}
+
+.directoryLink {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.fcFrame footer span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  max-width: 85%;
+  max-height: 60px;
+  overflow: auto;
+}

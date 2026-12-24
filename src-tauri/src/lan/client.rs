@@ -85,7 +85,7 @@ impl Lan {
         response["id"] = json!(ch.peer);
         Ok(response)
     }
-    fn progress(&self, epoch: usize, n: &str, bytes: u64, size: u64) -> Result<()> {
+    pub(super) fn progress(&self, epoch: usize, n: &str, bytes: u64, size: u64) -> Result<()> {
         ensure!(self.epoch.load(SeqCst) == epoch, "已离线，传输中断");
         *self.progress.lock().unwrap() = json!({"name":n,"bytes":bytes,"size":size});
         Ok(())
@@ -173,6 +173,7 @@ impl Lan {
             files::receive(dest, n, &mut ch, len, |bytes| {
                 self.progress(epoch, n, bytes, len)
             })
+            .map(|_| ())
         }
     }
     pub fn action(self: &Arc<Self>, op: &str, v: Value, chosen: Vec<PathBuf>) -> Result<Value> {
@@ -180,6 +181,12 @@ impl Lan {
         match op {
             "status" => return Ok(self.status()),
             op if op.starts_with("chat_") => return self.chat_action(op, &v, &chosen),
+            "list_own" => {
+                return files::list(&files::walk(
+                    files::base(&self.home, files::SHARE)?,
+                    &path(&v)?,
+                )?)
+            }
             "open_own" => self.open_own(
                 &path(&v)?,
                 files::name(text(&v, "name")?)?,
@@ -317,6 +324,9 @@ impl Lan {
                 files::base(&self.home, folder)?;
                 open::that(self.home.join(folder))?;
             }
+            "list" if v["path"][0] == chat::MARKER => {
+                return self.attachment_list(id, &path(&v)?);
+            }
             "shared_view" | "shared_save" | "shared_export" | "tasks" | "report" | "list"
             | "mkdir" | "rename" | "trash" => {
                 let mut req = v.clone();
@@ -352,7 +362,14 @@ impl Lan {
                         };
                         let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
                         let n = files::name(text(&v, "name")?)?;
-                        self.download(id, &folder, &dir, n, v["folder"] == true, epoch)?;
+                        let source = if folder.first().is_some_and(|part| part == chat::MARKER) {
+                            let mut route = folder.clone();
+                            route.push(n.to_owned());
+                            self.attachment_save(id, &route, &root, v["folder"] == true, epoch)?
+                        } else {
+                            self.download(id, &folder, &dir, n, v["folder"] == true, epoch)?;
+                            Value::Null
+                        };
                         if op == "preview" {
                             open::that(root.join(n))?;
                         }
@@ -364,7 +381,7 @@ impl Lan {
                                 .map_err(|e| anyhow!("系统剪贴板不可用 · {e}"))?;
                         }
                         self.event(format!("已下载 · {n}"));
-                        return Ok(json!({"count":1}));
+                        return Ok(json!({"count":1,"source":source}));
                     }
                     let paths: Vec<PathBuf> = match op {
                         "paste" => ClipboardContext::new()
@@ -397,6 +414,34 @@ impl Lan {
             _ => bail!("无效命令"),
         }
         Ok(Value::Null)
+    }
+}
+
+// File paths supplied by web content alone are not authority to share them.
+// Consume only the exact paths of a recent native OS drop, once.
+#[derive(Default)]
+pub(crate) struct ChatDrop(Mutex<Option<(Instant, Vec<PathBuf>)>>);
+impl ChatDrop {
+    pub(crate) fn record(&self, event: &tauri::DragDropEvent) {
+        match event {
+            tauri::DragDropEvent::Drop { paths, .. } => {
+                *self.0.lock().unwrap() = Some((Instant::now(), paths.clone()))
+            }
+            tauri::DragDropEvent::Enter { .. } => *self.0.lock().unwrap() = None,
+            _ => {}
+        }
+    }
+    pub(super) fn take(&self, payload: &Value) -> Result<Vec<PathBuf>> {
+        let expected: Vec<PathBuf> = serde_json::from_value(payload["paths"].clone())?;
+        let (when, paths) = self.0.lock().unwrap().take().context("请重新拖放文件")?;
+        ensure!(
+            when.elapsed() < Duration::from_secs(10)
+                && !paths.is_empty()
+                && paths == expected
+                && paths.iter().all(|p| p.is_absolute()),
+            "拖放已失效，请重试"
+        );
+        Ok(paths)
     }
 }
 
@@ -434,7 +479,11 @@ pub async fn network(
     let Some(chosen) = chosen else {
         return Ok(Value::Null);
     };
-    let paths = chosen.iter().map(|f| f.path().to_owned()).collect();
+    let paths = if op == "chat_drop" {
+        app.state::<ChatDrop>().take(&payload).map_err(msg)?
+    } else {
+        chosen.iter().map(|f| f.path().to_owned()).collect()
+    };
     let profile = matches!(op.as_str(), "profile" | "join");
     let handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {

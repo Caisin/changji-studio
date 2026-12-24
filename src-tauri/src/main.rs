@@ -562,7 +562,18 @@ fn main() {
             lan::setup(app)?;
             Ok(())
         })
-        .on_window_event(lan::close)
+        .manage(lan::client::ChatDrop::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(drop) = event {
+                window.state::<lan::client::ChatDrop>().record(drop);
+            }
+            lan::close(window, event)
+        })
+        .on_webview_event(|webview, event| {
+            if let tauri::WebviewEvent::DragDrop(drop) = event {
+                webview.state::<lan::client::ChatDrop>().record(drop);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             workspace,
             lan::client::network,

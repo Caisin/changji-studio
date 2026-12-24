@@ -1,3 +1,4 @@
+import { Attachment } from './Attachment'
 import { Paged } from './Paged'
 import { useEffect, useState } from 'react'
 import {
@@ -267,7 +268,11 @@ export function SharedFiles({
                       {row.folder ? <Folder /> : <File />}
                       <span>{row.name}</span>
                     </button>
-                    <small>{row.folder ? '文件夹' : size(row.size)}</small>
+                    {row.folder ? (
+                      <Attachment shared own={local} m={{ from: id, id: '', file: row }} toast={toast} />
+                    ) : (
+                      <small>{size(row.size)}</small>
+                    )}
                     {!local && (
                       <>
                         <small>{labels[row.access ?? result!.access]}</small>

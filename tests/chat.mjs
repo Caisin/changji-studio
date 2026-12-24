@@ -89,10 +89,15 @@ try {
       logs: [],
     }
     window.trace = []
+    window.callbacks = {}
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
-      transformCallback: () => 1,
-      invoke: async (cmd, { op, payload } = {}) => {
+      transformCallback: (handler) => handler,
+      invoke: async (cmd, { op, payload, event, handler } = {}) => {
+        if (cmd === 'plugin:event|listen') {
+          window.callbacks[event] = handler
+          return 1
+        }
         if (cmd === 'studios') return { active: 'main', rows: [{ id: 'main', name: '我的工作室' }] }
         if (cmd === 'workspace') return { db, root: '临时工作室', missing: [] }
         if (cmd !== 'network') return 1
@@ -109,6 +114,7 @@ try {
               .filter(
                 (m) =>
                   (!payload.before || m.seq < payload.before) &&
+                  (!payload.target || m.id === payload.target) &&
                   (!payload.query || m.text.includes(payload.query)) &&
                   (!payload.waiting || m.waiting),
               )
@@ -117,7 +123,19 @@ try {
         }
         if (op === 'chat_send') {
           const seq = messages.length + 1
-          messages.push({ ...payload, seq, id: String(seq), from: id, time: Date.now(), pending: 0 })
+          const original = messages.find((m) => m.id === payload.replyTo)
+          const quote = original
+            ? { id: original.id, from: original.from, text: original.text, file: original.file }
+            : undefined
+          messages.push({
+            ...payload,
+            quote,
+            seq,
+            id: String(seq),
+            from: id,
+            time: Date.now(),
+            pending: 0,
+          })
           status.chatRevision++
           return seq
         }
@@ -126,6 +144,44 @@ try {
           status.chatRevision++
           return true
         }
+        if (op === 'chat_drop') {
+          const list = [
+            { name: '调色说明.md', folder: false, size: 4370 },
+            { name: '第一集 · 交接素材', folder: true, size: 47231530 },
+          ]
+          for (const file of list)
+            messages.push({
+              file,
+              from: status.peers[0].id,
+              seq: messages.length + 1,
+              id: 'share-' + messages.length,
+              text: '',
+              time: Date.now(),
+            })
+          status.chatRevision++
+          return { count: list.length }
+        }
+        if (op === 'list') {
+          const folder = payload.path.at(-1)
+          const names =
+            folder === '第一集 · 交接素材'
+              ? ['01 剧本', '02 镜头', '03 录音', '交片确认单.xlsx']
+              : folder === '02 镜头'
+                ? ['A 组', 'B 组', '片头预览.mov', '镜头脚本.md', '分镜清单.xlsx', '场景参考.png']
+                : folder === 'A 组'
+                  ? ['第一镜.mp4']
+                  : []
+          return {
+            source: '群成员副本',
+            rows: names.map((name, i) => ({
+              name,
+              folder: !name.includes('.'),
+              time: 1798041918 - i * 1234,
+              size: (6 - i) * 221074,
+            })),
+          }
+        }
+        if (op === 'download' || op === 'preview') return { count: 1, source: '群成员副本' }
         if (op === 'chat_paste') return { count: 0 }
         if (op === 'chat_upload_begin') return 'token'
         if (op === 'chat_upload_finish') return payload.token
@@ -149,6 +205,72 @@ try {
   await input.waitFor()
   assert.equal(await p.locator('.rooms>button').count(), 60)
   await p.locator('.messages h2').getByText('今日安排').waitFor()
+  await p.getByTitle('引用回复').first().click()
+  await p
+    .locator('.replyDraft')
+    .getByText(/今日安排/)
+    .waitFor()
+  await input.fill('已经交接给剪辑组')
+  await send()
+  await p
+    .locator('.chatQuote')
+    .getByText(/今日安排/)
+    .waitFor()
+  assert.equal(await p.evaluate(() => window.msgs.at(-1).replyTo), 'start')
+  await p.getByTitle('查看原消息').click()
+  assert.equal(await p.locator('.replyDraft').count(), 0)
+  const drag = async (selector) =>
+    p
+      .locator(selector)
+      .first()
+      .evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        const payload = {
+          paths: ['/sample/调色说明.md', '/sample/第一集 · 交接素材'],
+          position: { x: r.left + 10, y: r.top + 10 },
+        }
+        for (const step of ['enter', 'over', 'drop'])
+          window.callbacks['tauri://drag-' + step]({ payload })
+      })
+  await drag('.rooms')
+  await drag('.chatInput')
+  await p.getByTitle('打开 第一集 · 交接素材').click()
+  const viewer = p.getByRole('dialog', { name: '共享目录内容' })
+  await viewer.getByTitle('展开 02 镜头').click()
+  await viewer.getByTitle('打开 片头预览.mov').waitFor()
+  await p.screenshot({ path: '.evidence/group-folder.png' })
+  await drag('.chatInput')
+  assert.deepEqual(
+    await p.evaluate(() => window.trace.filter((t) => t.op === 'chat_drop').map((t) => t.payload.paths)),
+    [['/sample/调色说明.md', '/sample/第一集 · 交接素材']],
+  )
+  await viewer.getByTitle('打开 A 组').click()
+  await viewer.getByTitle('下载到本地 第一镜.mp4').click()
+  await viewer.getByRole('button', { name: '下载当前目录' }).click()
+  const downloads = await p.evaluate(() =>
+    window.trace
+      .filter((t) => t.op === 'download')
+      .map((t) => [t.payload.path.slice(2), t.payload.name, t.payload.folder]),
+  )
+  assert.deepEqual(downloads, [
+    [['第一集 · 交接素材', '02 镜头', 'A 组'], '第一镜.mp4', false],
+    [['第一集 · 交接素材', '02 镜头'], 'A 组', true],
+  ])
+  await viewer.getByTitle('返回上一级').click()
+  await viewer.getByLabel('搜索当前目录').fill('分镜')
+  await viewer.getByTitle('打开 分镜清单.xlsx').click()
+  assert.equal(await viewer.locator('.fcItems .fcColumns').count(), 1)
+  await viewer.locator('.fcTrail button').first().click()
+  await viewer.getByTitle('打开 03 录音').click()
+  await viewer.getByText('目录为空').waitFor()
+  await viewer.getByTitle('关闭目录').click()
+  await p.locator('article').filter({ hasText: '第一集 · 交接素材' }).getByTitle('引用回复').click()
+  await p
+    .locator('.replyDraft')
+    .getByText(/交接素材/)
+    .waitFor()
+  await p.screenshot({ path: '.evidence/group-quote.png' })
+  await p.getByTitle('取消回复').click()
   await input.fill('请看@')
   await p.getByRole('option', { name: /夏雨/ }).click()
   await p.keyboard.type(' Check')
@@ -275,6 +397,17 @@ try {
     .locator('.messages')
     .getByText(/第 20000 条/)
     .waitFor()
+  await p.evaluate(() => {
+    window.msgs.at(-1).quote = { id: '1', from: window.st.peers[0].id, text: '第一条记录' }
+    window.st.chatRevision++
+  })
+  await p.getByTitle('查看原消息').click()
+  await p
+    .locator('.chatMatches')
+    .getByText(/第 1 条/)
+    .waitFor()
+  await p.getByTitle('关闭记录').click()
+  console.log('群文件目录树、逐层预览、目录搜索、下载路径、拖放命中区域、引用回复和跨页原消息通过')
   await p.setViewportSize({ width: 1000, height: 680 })
   await input.fill('@')
   await p.getByRole('option', { name: /所有人/ }).waitFor()

@@ -76,6 +76,9 @@ impl Message {
 
 impl Lan {
     pub(super) fn originate(&self, args: &Value, mut m: Message) -> Result<()> {
+        if let Some(id) = args["replyTo"].as_str() {
+            replies::attach(&self.chat.lock().unwrap(), &mut m, id)?;
+        }
         let mut proof = Proof {
             time: chrono::Utc::now().timestamp_millis(),
             mentions: if args["mentions"].is_null() {

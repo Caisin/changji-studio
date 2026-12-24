@@ -340,7 +340,7 @@ impl Lan {
                 let (file, len) = files::get(&dir, text(&req, "name")?)?;
                 drop(guard);
                 ch.send(json!({"size":len}))?;
-                return files::send(file, ch, len, check);
+                return files::send(file, ch, len, check).map(|_| ());
             }
             "put" | "send" => {
                 let name = files::name(text(&req, "name")?)?;

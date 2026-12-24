@@ -120,7 +120,7 @@ pub fn send(
     ch: &mut Channel,
     len: u64,
     mut check: impl FnMut(u64) -> Result<()>,
-) -> Result<()> {
+) -> Result<[u8; 32]> {
     let mut buf = vec![0; CHUNK];
     let mut done = 0;
     let mut digest = Sha256::new();
@@ -133,7 +133,9 @@ pub fn send(
         done += amount as u64;
     }
     ensure!(file.read(&mut buf[..1])? == 0, "传输时源文件已变更");
-    ch.write(&digest.finalize())
+    let hash: [u8; 32] = digest.finalize().into();
+    ch.write(&hash)?;
+    Ok(hash)
 }
 pub fn receive(
     dir: &Dir,
@@ -141,12 +143,12 @@ pub fn receive(
     ch: &mut Channel,
     len: u64,
     mut check: impl FnMut(u64) -> Result<()>,
-) -> Result<()> {
+) -> Result<[u8; 32]> {
     ensure!(len <= MAX, "单文件上限为 32 GB");
     unused(dir, n)?;
     let temp = format!(".{}.part", Uuid::new_v4());
     let mut out = dir.open_with(&temp, OpenOptions::new().create_new(true).write(true))?;
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<[u8; 32]> {
         let mut digest = Sha256::new();
         let mut done = 0;
         while done < len {
@@ -160,14 +162,15 @@ pub fn receive(
             digest.update(chunk);
             done += chunk.len() as u64;
         }
-        ensure!(ch.read()? == &digest.finalize()[..], "文件校验失败");
+        let hash: [u8; 32] = digest.finalize().into();
+        ensure!(ch.read()? == hash, "文件校验失败");
         check(done)?;
         out.sync_all()?;
         drop(out);
         // Publish only a complete file, never clobber an existing name.
         dir.hard_link(&temp, dir, n)
             .context("无法完成写入，请检查重名和磁盘是否支持硬链接")?;
-        Ok(())
+        Ok(hash)
     })();
     let _ = dir.remove_file(temp);
     result

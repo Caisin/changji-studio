@@ -71,14 +71,14 @@ function safeInput(text: string) {
 const maxSize = 128 * 1024
 const fits = (s: string) => new TextEncoder().encode(s).length <= maxSize
 
-async function pasteBlobs(room: string, files: File[]) {
+async function pasteBlobs(room: string, files: File[], replyTo?: string) {
   for (const file of files) {
     const token = await command<string>('chat_upload_begin', {
       room,
       name: file.name || '粘贴图片.png',
       size: file.size,
     })
-    const task = { room, token }
+    const task = { room, token, replyTo }
     try {
       for (let offset = 0; offset < file.size; offset += 192 * 1024) {
         const bytes = new Uint8Array(await file.slice(offset, offset + 192 * 1024).arrayBuffer())
@@ -104,7 +104,11 @@ export default function Composer({
   send,
   toast,
   refresh,
+  replyTo,
+  clearReply,
 }: {
+  replyTo?: string
+  clearReply: () => void
   room: string
   people: Person[]
   draft: string
@@ -219,14 +223,15 @@ export default function Composer({
     pasteState(true)
     report('正在分享…')
     try {
-      const result = await command<{ count: number }>('chat_paste', { room })
+      const result = await command<{ count: number }>('chat_paste', { room, replyTo })
       if (!result?.count) {
         if (!files.length) {
           if (!quiet) toast('未读取到文件，请从访达或资源管理器复制')
           return
         }
-        await pasteBlobs(room, files)
+        await pasteBlobs(room, files, replyTo)
       }
+      if (replyTo) clearReply()
       if (alive.current) toast('已分享到当前会话')
     } catch (e) {
       if (alive.current) toast(String(e))
@@ -355,7 +360,9 @@ export default function Composer({
             <FileText />
             Markdown
           </button>
-          <small>{progress || (ding ? '请被 @ 的人确认，未指定则提醒全员' : '粘贴文件即分享')}</small>
+          <small>
+            {progress || (ding ? '请被 @ 的人确认，未指定则提醒全员' : '拖放或粘贴文件即发送')}
+          </small>
         </div>
         <section className="chatInput">
           {menu && (

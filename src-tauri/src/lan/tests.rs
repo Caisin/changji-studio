@@ -1513,3 +1513,159 @@ fn offline_chat_fixture() -> Result<()> {
     ensure!(local.chat_counts().0 == 1 && !local.online());
     Ok(())
 }
+
+#[test]
+fn chat_group_files_relay_after_restart_and_nested_download() -> Result<()> {
+    let dirs = (0..5)
+        .map(|_| tempfile::tempdir())
+        .collect::<io::Result<Vec<_>>>()?;
+    let make = |i: usize| -> Result<Arc<Lan>> {
+        let n = node(dirs[i].path())?;
+        n.config.lock().unwrap().online = true;
+        Ok(n)
+    };
+    let (a, b, c, d, outsider) = (make(0)?, make(1)?, make(2)?, make(3)?, make(4)?);
+    let link = |x: &Arc<Lan>, y: &Arc<Lan>| -> Result<()> {
+        x.peers.lock().unwrap().clear();
+        chat_route(x, y)?;
+        x.beacon(Ipv4Addr::LOCALHOST, y.announcement(false)?.as_bytes())?;
+        Ok(())
+    };
+    let share = tempfile::tempdir()?;
+    let folder = share.path().join("素材");
+    fs::create_dir_all(folder.join("分镜/空文件夹"))?;
+    fs::write(folder.join("分镜/甲.txt"), "原始镜头")?;
+    fs::write(folder.join("分镜/乙.txt"), "另一份")?;
+    let file = share.path().join("封面.png");
+    let bytes = vec![57u8; wire::CHUNK * 3 + 11];
+    fs::write(&file, &bytes)?;
+    for p in [&b, &c, &d] {
+        a.remember(Ipv4Addr::LOCALHOST, &p.key.id, "组员")?;
+    }
+    let room = a.action(
+        "chat_create",
+        json!({"ids":[b.key.id,c.key.id,d.key.id],"title":"群文件"}),
+        vec![],
+    )?;
+    let origin = a.action(
+        "chat_send",
+        json!({"room":room,"text":"请看 **素材**"}),
+        vec![],
+    )?;
+    let dropped = vec![folder, file];
+    let guard = client::ChatDrop::default();
+    let event = tauri::DragDropEvent::Drop {
+        paths: dropped.clone(),
+        position: tauri::PhysicalPosition::new(1., 1.),
+    };
+    guard.record(&event);
+    assert!(guard.take(&json!({"paths":[share.path()]})).is_err());
+    guard.record(&event);
+    let chosen = guard.take(&json!({"paths":dropped}))?;
+    assert!(guard.take(&json!({"paths":dropped})).is_err());
+    assert_eq!(
+        a.action("chat_drop", json!({"room":room,"replyTo":origin}), chosen)?["count"],
+        2
+    );
+    let h = a.action("chat_history", json!({"room":room}), vec![])?;
+    let folder_id = h[2]["id"].clone();
+    let file_id = h[3]["id"].clone();
+    assert_eq!(h[2]["quote"]["text"], "请看 **素材**");
+    let reply = a.action(
+        "chat_send",
+        json!({"room":room,"text":"请确认","replyTo":folder_id}),
+        vec![],
+    )?;
+    let dm = a.action("chat_create", json!({"ids":[b.key.id],"title":""}), vec![])?;
+    assert!(a
+        .action(
+            "chat_send",
+            json!({"room":dm,"text":"跨会话","replyTo":reply}),
+            vec![]
+        )
+        .is_err());
+    let get_folder = json!({"id":a.key.id,"path":[".chat",folder_id],"name":"素材","folder":true});
+    let get_file = json!({"id":a.key.id,"path":[".chat",file_id],"name":"封面.png","folder":false});
+    let list = json!({"id":a.key.id,"path":[".chat",folder_id,"素材","分镜"]});
+    let child = json!({"id":a.key.id,"path":[".chat",folder_id,"素材","分镜"],"name":"甲.txt","folder":false});
+    assert_eq!(
+        a.action("list", list.clone(), vec![])?["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    link(&a, &b)?;
+    a.flush_chat()?;
+    link(&b, &a)?;
+    let save = |n: &Arc<Lan>, payload: &Value, dir: &Path| {
+        n.action("download", payload.clone(), vec![dir.into()])
+    };
+    let out = tempfile::tempdir()?;
+    save(&b, &get_folder, out.path())?;
+    save(&b, &get_file, out.path())?;
+    // User modifications must not propagate.
+    fs::write(out.path().join("素材/分镜/甲.txt"), "个人修改")?;
+    fs::remove_file(out.path().join("封面.png"))?;
+    a.config.lock().unwrap().online = false;
+    drop(b);
+    let b = make(1)?;
+    link(&b, &c)?;
+    b.flush_chat()?;
+    link(&c, &b)?;
+    let quoted = c.action("chat_history", json!({"room":room,"target":reply}), vec![])?;
+    assert_eq!(quoted.as_array().unwrap().len(), 1);
+    assert_eq!(quoted[0]["text"], "请确认");
+    assert_eq!(quoted[0]["quote"]["file"]["name"], "素材");
+    assert_eq!(quoted[0]["quote"]["from"], a.key.id);
+    assert_eq!(
+        c.action("list", list.clone(), vec![])?["source"],
+        "群成员副本"
+    );
+    let out = tempfile::tempdir()?;
+    assert_eq!(save(&c, &get_file, out.path())?["source"], "群成员副本");
+    assert_eq!(fs::read(out.path().join("封面.png"))?, bytes);
+    assert_eq!(save(&c, &get_folder, out.path())?["source"], "群成员副本");
+    assert_eq!(
+        fs::read_to_string(out.path().join("素材/分镜/甲.txt"))?,
+        "原始镜头"
+    );
+    assert!(out.path().join("素材/分镜/空文件夹").is_dir());
+    assert!(save(&c, &get_folder, out.path()).is_err());
+    link(&outsider, &b)?;
+    assert!(outsider
+        .remote(
+            &b.key.id,
+            json!({"op":"get","replica":true,"path":get_file["path"],"name":"封面.png"})
+        )
+        .is_err());
+    assert!(outsider
+        .remote(
+            &b.key.id,
+            json!({"op":"list","replica":true,"path":list["path"]})
+        )
+        .is_err());
+    b.config.lock().unwrap().online = false;
+    link(&c, &d)?;
+    c.flush_chat()?;
+    link(&d, &c)?;
+    let out = tempfile::tempdir()?;
+    save(&d, &child, out.path())?;
+    assert_eq!(fs::read_to_string(out.path().join("甲.txt"))?, "原始镜头");
+    // Corrupt bytes pass the transport checksum but fail original signature verification.
+    let blob: String = c.chat.lock().unwrap().query_row(
+        "SELECT blob FROM replicas WHERE id=?",
+        [file_id.as_str().unwrap()],
+        |r| r.get(0),
+    )?;
+    fs::write(dirs[2].path().join("群文件副本").join(blob), "changed")?;
+    assert!(save(&d, &get_file, out.path()).is_err());
+    assert!(!out.path().join("封面.png").exists());
+    c.config.lock().unwrap().online = false;
+    d.peers.lock().unwrap().clear();
+    let out = tempfile::tempdir()?;
+    assert_eq!(save(&d, &child, out.path())?["source"], "本机副本");
+    assert!(save(&d, &get_folder, out.path()).is_err());
+    assert!(!out.path().join("素材").exists());
+    Ok(())
+}

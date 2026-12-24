@@ -43,6 +43,13 @@ assert(binary.includes('chat_offer') && binary.includes('chat_receipt'),'缺少�
 assert(binary.includes('文件分片不连续') && binary.includes('粘贴文件超过声明长度'),'缺少粘贴分片校验')
 assert(fs.readdirSync('dist/assets').some(name=>/^ChatEditor-.*\.js$/.test(name) &&
  fs.readFileSync('dist/assets/'+name).includes('chat_upload_chunk')),'缺少聊天编辑器或粘贴分片命令')
+for (const marker of ['群文件副本','changji.attachment.v1','原消息不在当前会话','拖放已失效']) {
+ assert(binary.includes(marker),'未找到群文件或回复校验 '+marker)
+}
+const frontend=fs.readdirSync('dist/assets').filter(name=>/^index-.*\.js$/.test(name)).map(name=>fs.readFileSync('dist/assets/'+name,'utf8')).join('')
+for (const marker of ['chat_drop','引用回复','下载当前目录','预览目录']) {
+ assert(frontend.includes(marker),'未找到目录预览或聊天交互 '+marker)
+}
 assert(binary.includes('studios.sqlite3'),'缺少多工作室清单')
 assert(binary.includes('studio.sqlite3'),'缺少 SQLite 存储模块')
 assert(binary.includes('无效的收件目录'),'缺少自动接收功能')

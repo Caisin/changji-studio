@@ -1,3 +1,4 @@
+import { chatDragRouter } from './chatDrag'
 import { useState, useEffect, useRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -574,6 +575,8 @@ function App({
       toast(result.warning || summary)
     })
   }
+  const chatPage = useRef(false)
+  chatPage.current = page === 'chat'
   const lanPage = useRef(false)
   lanPage.current = collaboration || memberMode
   const synced = useRef(0)
@@ -606,8 +609,14 @@ function App({
         if (initial !== 'home' && initial !== 'invite' && initial !== 'mine') go(initial)
       })
     const interval = window.setInterval(() => setClock(today()), 30000)
+    const routeChatDrag = chatDragRouter()
     const off = native
       ? getCurrentWebview().onDragDropEvent(({ payload: e }) => {
+          if (chatPage.current) {
+            setDrag(false)
+            routeChatDrag(e)
+            return
+          }
           if (e.type === 'drop') {
             setDrag(false)
             if (lanPage.current) window.dispatchEvent(new CustomEvent('lan-drop', { detail: e.paths }))
@@ -3161,11 +3170,7 @@ function App({
       {drag && (
         <div className="drag">
           <Upload />
-          {page === 'chat'
-            ? '请用输入框上方的文件或目录按钮分享'
-            : lanPage.current
-              ? '仅已打开的可写共享目录支持拖放'
-              : '松开以导入到我的工作室'}
+          {lanPage.current ? '仅已打开的可写共享目录支持拖放' : '松开以导入到我的工作室'}
         </div>
       )}
     </div>

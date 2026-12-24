@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "场记统筹",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "identifier": "studio.changji.desk",
   "build": {
     "beforeDevCommand": "npm run dev",

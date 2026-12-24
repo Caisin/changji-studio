@@ -960,3 +960,87 @@ aside nav .nav {
   min-width: 0;
   overflow: hidden;
 }
+.replyAction,
+.chatQuote,
+.replyDraft {
+  display: inline-flex;
+  align-items: center;
+  color: #727d93;
+  gap: 6px;
+  font-size: 12px;
+}
+.replyAction {
+  margin-left: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+.replyAction svg,
+.chatQuote svg,
+.replyDraft > svg {
+  width: 14px;
+  height: 14px;
+}
+.replyAction:hover,
+.chatQuote:hover {
+  background: #efebff;
+  color: var(--purple);
+}
+.chatQuote,
+.replyDraft {
+  min-width: 0;
+  max-width: 80%;
+  background: #eef0f6;
+  border-left: 3px solid #bcb5e2;
+  border-radius: 4px 7px 7px 4px;
+  padding: 7px 10px;
+  line-height: 18px;
+}
+.replyDraft {
+  display: flex;
+  max-width: none;
+  margin: 6px 16px;
+  border-color: var(--purple);
+  padding: 4px 10px;
+  background: #f5f4fb;
+}
+.replyDraft span,
+.chatQuote span,
+.replyDraft b,
+.chatQuote b {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.replyDraft span {
+  flex: 1;
+}
+.replyDraft b,
+.chatQuote b {
+  flex-shrink: 0;
+  max-width: 40%;
+  color: #565e76;
+}
+.chatMatches .chatQuote {
+  display: flex;
+  margin-top: 8px;
+  max-width: 100%;
+}
+.thread[data-dropping]::after {
+  position: absolute;
+  z-index: 4;
+  inset: 54px 10px 10px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  border: 2px dashed #8164e9;
+  background: #f2f0fff0;
+  border-radius: 14px;
+  padding: 24px;
+  text-align: center;
+  font-weight: 600;
+  color: var(--purple);
+  font-size: 17px;
+  content: '松开发送到「' attr(data-chat) '」';
+  overflow-wrap: anywhere;
+}

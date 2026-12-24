@@ -7,20 +7,20 @@ import {
   UsersRound,
   SquarePen,
   Folder,
-  File,
   BellRing,
   Download,
-  ChevronLeft,
+  Reply,
   X,
   Search,
 } from 'lucide-react'
-import { command, size, peerLabel, fingerprint, type Status, type Entry } from './lanApi'
+import { command, peerLabel, fingerprint, type Status, type Entry } from './lanApi'
 import type { DB } from './model'
 import { LayoutButtons, useTiles } from './Shares'
 import { scoped } from './studios'
 import './chat.css'
 import { ChatText } from './ChatText'
 import { Paged } from './Paged'
+import { Attachment } from './Attachment'
 const Composer = lazy(() => import('./ChatEditor'))
 
 type Room = {
@@ -32,7 +32,9 @@ type Room = {
   unread: number
   time?: number
 }
+type Quote = { id: string; from?: string; text?: string; file?: Entry }
 type Message = {
+  quote?: Quote
   id: string
   mentions?: string[]
   ding?: boolean
@@ -54,6 +56,18 @@ const stamp = (n: number) =>
     hour: '2-digit',
     minute: '2-digit',
   })
+const preview = (value: string) =>
+  value
+    .replace(/\[@([^\]]+)\]\(mention:[^)]+\)/g, '@$1')
+    .replace(/^[#>*]+\s*/gm, '')
+    .replace(/\*\*|~~|\x60{1,3}/g, '')
+    .replace(/^\|[\s:|-]+\|$/gm, '')
+    .replace(/\s+/g, ' ')
+    .slice(0, 110)
+
+function excerpt(m: Quote) {
+  return m.file ? (m.file.folder ? '[目录] ' : '[文件] ') + m.file.name : preview(m.text || '')
+}
 export function Chat({
   status,
   db,
@@ -79,6 +93,7 @@ export function Chat({
   const [title, name] = useState('')
   const [busy, working] = useState(false)
   const [revision, reload] = useState(0)
+  const [references, setReferences] = useState<Record<string, Quote | undefined>>({})
   const [drafts, setDrafts] = useState<Record<string, string>>(() =>
     JSON.parse(sessionStorage.getItem(scoped('chat-drafts')) || '{}'),
   )
@@ -113,14 +128,6 @@ export function Chat({
   const lookup = useMemo(() => new Map(peers.map((p) => [p.id, p])), [peers])
   const label = (id: string, r: Room) =>
     id === me ? '我' : lookup.get(id)?.label || r.people[id] || '成员'
-  const preview = (value: string) =>
-    value
-      .replace(/\[@([^\]]+)\]\(mention:[^)]+\)/g, '@$1')
-      .replace(/^[#>*]+\s*/gm, '')
-      .replace(/\*\*|~~|\x60{1,3}/g, '')
-      .replace(/^\|[\s:|-]+\|$/gm, '')
-      .replace(/\s+/g, ' ')
-      .slice(0, 110)
   const caption = (r: Room) => r.title || label(Object.keys(r.people).find((k) => k !== me) ?? '', r)
   const room = rooms.find((r) => r.id === initial)
   const filteredRooms = useMemo(
@@ -265,6 +272,8 @@ export function Chat({
             presence={room.title ? online(room) + ' 位其他成员在线' : online(room) ? '在线' : '离线'}
             pinned={pinned.includes(room.id)}
             togglePin={() => togglePin(room.id)}
+            reference={references[room.id]}
+            reply={(q) => setReferences((prev) => ({ ...prev, [room.id]: q }))}
             draft={drafts[room.id] ?? ''}
             change={(text) => setDrafts((d) => ({ ...d, [room.id]: text }))}
           />
@@ -373,7 +382,11 @@ function Thread({
   presence,
   pinned,
   togglePin,
+  reference,
+  reply,
 }: {
+  reference?: Quote
+  reply: (q?: Quote) => void
   version?: number
   presence: string
   pinned: boolean
@@ -394,6 +407,7 @@ function Thread({
   const [people, expand] = useState(false)
   const [panel, setPanel] = useState('')
   const [query, find] = useState('')
+  const [original, setOriginal] = useState('')
   const [hits, setHits] = useState<Message[]>([])
   useEffect(() => {
     if (!panel) return
@@ -403,6 +417,7 @@ function Thread({
         command<Message[]>('chat_history', {
           room: room.id,
           query: query.trim(),
+          target: panel === '原消息' ? original : undefined,
           files: panel === '文件',
           waiting: panel === '待确认',
           hidden: true,
@@ -417,7 +432,7 @@ function Thread({
       stale = true
       clearTimeout(t)
     }
-  }, [panel, query, room.id, revision, version])
+  }, [panel, query, room.id, revision, version, original])
   const scroll = useRef<HTMLDivElement>(null)
   const bottom = useRef(true)
   const rid = room.id
@@ -479,8 +494,11 @@ function Thread({
     if (busy) return false
     working(true)
     try {
-      const result = await command(op, { room: rid, ...args })
+      const quoting = op !== 'chat_confirm' && reference
+      const result = await command(op, { room: rid, ...args, replyTo: quoting ? quoting.id : undefined })
       if (!result) return false
+      if (quoting) reply()
+      if (op === 'chat_drop') toast('已分享至「' + name + '」')
       sent()
       return true
     } catch (e) {
@@ -488,6 +506,43 @@ function Thread({
       return false
     } finally {
       working(false)
+    }
+  }
+  const thread = useRef<HTMLDivElement>(null)
+  const triggerDrop = useRef<(paths: string[]) => void>(() => {})
+  triggerDrop.current = (paths) => {
+    if (busy) {
+      toast('正在发送，请稍后再试')
+      return
+    }
+    void send('chat_drop', { paths })
+  }
+  useEffect(() => {
+    const el = thread.current!
+    const drop = (e: Event) => triggerDrop.current((e as CustomEvent<string[]>).detail)
+    el.addEventListener('chat-drop', drop)
+    return () => el.removeEventListener('chat-drop', drop)
+  }, [])
+  function beginReply(m: Message) {
+    reply({ id: m.id, from: m.from, file: m.file, text: m.text.slice(0, 240) })
+    setPanel('')
+    thread.current?.querySelector<HTMLElement>('[contenteditable=true]')?.focus()
+  }
+  function locate(id: string) {
+    const row = Array.from(scroll.current?.querySelectorAll<HTMLElement>('[data-message]') || []).find(
+      (el) => el.dataset.message === id,
+    )
+    if (row) {
+      setPanel('')
+      row.scrollIntoView({ block: 'center' })
+      row.animate([{ backgroundColor: '#e8e3ff' }, { backgroundColor: 'transparent' }], {
+        duration: 1600,
+      })
+    } else {
+      setHits([])
+      find('')
+      setOriginal(id)
+      setPanel('原消息')
     }
   }
   function message(m: Message) {
@@ -513,12 +568,25 @@ function Thread({
             )}
           </div>
         )}
+        {m.quote && (
+          <button className="chatQuote" title="查看原消息" onClick={() => locate(m.quote!.id)}>
+            <Reply />
+            {m.quote.from ? (
+              <>
+                <b>{label(m.quote.from, room)}</b>
+                <span>{excerpt(m.quote)}</span>
+              </>
+            ) : (
+              <span>原消息尚未同步</span>
+            )}
+          </button>
+        )}
         {m.file ? <Attachment m={m} own={me === m.from} toast={toast} /> : <ChatText text={m.text} />}
       </>
     )
   }
   return (
-    <div className="thread">
+    <div className="thread" ref={thread} data-chat={name}>
       <div className="threadTop">
         <b>{name}</b>
         <small>{presence}</small>
@@ -567,25 +635,48 @@ function Thread({
       {panel && (
         <div className="historyPane">
           <div className="threadTop">
-            <b>{panel === '待确认' ? '待确认的钉' : panel === '文件' ? '会话文件' : '聊天记录'}</b>
+            <b>
+              {panel === '原消息'
+                ? '原消息'
+                : panel === '待确认'
+                  ? '待确认的钉'
+                  : panel === '文件'
+                    ? '会话文件'
+                    : '聊天记录'}
+            </b>
             <button className="icon" title="关闭记录" onClick={() => setPanel('')}>
               <X />
             </button>
           </div>
-          <input
-            autoFocus
-            type="search"
-            aria-label="查找聊天记录"
-            placeholder="搜索消息或文件名"
-            value={query}
-            onChange={(e) => find(e.target.value)}
-          />
+          {panel !== '原消息' && (
+            <input
+              autoFocus
+              type="search"
+              aria-label="查找聊天记录"
+              placeholder="搜索消息或文件名"
+              value={query}
+              onChange={(e) => find(e.target.value)}
+            />
+          )}
           <div className="chatMatches">
-            <small>最近 {hits.length} 条匹配结果</small>
+            {panel === '原消息' ? (
+              !hits.length && <small>原消息尚未同步</small>
+            ) : (
+              <small>最近 {hits.length} 条匹配结果</small>
+            )}
             {hits.map((m) => (
               <div key={m.id}>
                 <small>
                   {label(m.from, room)} · {stamp(m.time)}
+                  <button
+                    className="replyAction"
+                    title="引用回复"
+                    disabled={busy}
+                    onClick={() => beginReply(m)}
+                  >
+                    <Reply />
+                    回复
+                  </button>
                 </small>
                 {message(m)}
               </div>
@@ -617,12 +708,21 @@ function Thread({
           </button>
         )}
         {rows.map((m) => (
-          <article key={m.id} className={m.from === me ? 'out' : ''}>
+          <article key={m.id} data-message={m.id} className={m.from === me ? 'out' : ''}>
             <i className="avatarMessage">{Array.from(label(m.from, room))[0]}</i>
             <small>
               {label(m.from, room)}　{stamp(m.time)} {m.relay && ' · 群成员同步'}
               {m.mentions?.includes(me) && <b className="mentionHint"> · @我</b>}
               {m.from === me && (m.pending ? ' · 待送达 ' + m.pending : ' · 已送达')}
+              <button
+                className="replyAction"
+                title="引用回复"
+                disabled={busy}
+                onClick={() => beginReply(m)}
+              >
+                <Reply />
+                回复
+              </button>
             </small>
             {message(m)}
           </article>
@@ -650,6 +750,16 @@ function Thread({
           {room.unread} 条新消息 ↓
         </button>
       )}
+      {reference && (
+        <div className="replyDraft">
+          <Reply />
+          <b>回复 {label(reference.from!, room)}</b>
+          <span>{excerpt(reference)}</span>
+          <button className="icon" title="取消回复" onClick={() => reply()}>
+            <X />
+          </button>
+        </div>
+      )}
       <Suspense fallback={<p>正在准备编辑器…</p>}>
         <Composer
           room={rid}
@@ -657,95 +767,14 @@ function Thread({
             .filter((id) => id !== me)
             .map((id) => ({ id, name: label(id, room) }))}
           {...{ draft, change, busy, send, toast }}
+          replyTo={reference?.id}
+          clearReply={() => reply()}
           refresh={sent}
         />
       </Suspense>
     </div>
   )
 }
-function Attachment({ m, own, toast }: { m: Message; own: boolean; toast: Toast }) {
-  const [busy, work] = useState(false)
-  const [path, cd] = useState<string[]>([])
-  const [rows, list] = useState<Entry[]>([])
-  const file = m.file!
-  async function act(entry: Entry, download = false, base: string[] = []) {
-    work(true)
-    try {
-      const req = { id: m.from, path: ['.chat', m.id, ...base], name: entry.name, folder: entry.folder }
-      if (!own && entry.folder && !download) {
-        const next = [...base, entry.name]
-        const result = await command<{ rows: Entry[] }>('list', {
-          ...req,
-          path: ['.chat', m.id, ...next],
-        })
-        list(result.rows)
-        cd(next)
-      } else {
-        const ok = await command(own ? 'open_own' : download ? 'download' : 'preview', req)
-        if (download && ok) toast('已保存到本地')
-      }
-    } catch (e) {
-      toast(String(e))
-    } finally {
-      work(false)
-    }
-  }
-  const item = (row: Entry, base: string[]) => (
-    <div className="attachmentRow" key={row.name}>
-      <button disabled={busy} title={'打开 ' + row.name} onClick={() => act(row, false, base)}>
-        {row.folder ? <Folder /> : <File />}
-        <span>
-          {row.name}
-          <small>{row.folder ? '共享目录' : size(row.size)}</small>
-        </span>
-      </button>
-      {!own && (
-        <button
-          className="icon"
-          disabled={busy}
-          title={'下载到本地 ' + row.name}
-          onClick={() => act(row, true, base)}
-        >
-          <Download />
-        </button>
-      )}
-    </div>
-  )
-  return (
-    <div className="attachment">
-      {item(file, [])}
-      {!!path.length && (
-        <div className="shade">
-          <section className="modal" role="dialog" aria-label="共享目录内容">
-            <div className="bar">
-              <button
-                className="icon"
-                title="返回"
-                disabled={busy}
-                onClick={() =>
-                  path.length === 1
-                    ? cd([])
-                    : act({ ...file, name: path.at(-2)! }, false, path.slice(0, -2))
-                }
-              >
-                <ChevronLeft />
-              </button>
-              <b>{path.join(' / ')}</b>
-              <button className="icon" title="关闭" onClick={() => cd([])}>
-                <X />
-              </button>
-            </div>
-            <div className="body">
-              <Paged items={rows}>{(row) => item(row, path)}</Paged>
-              {!rows.length && <p>目录为空</p>}
-            </div>
-          </section>
-        </div>
-      )}
-    </div>
-  )
-}
-
 export function ChatFiles({ status, toast }: { status: Status; toast: Toast }) {
   const [items, set] = useState<(Message & { title: string })[]>([])
   const [query, search] = useState('')
@@ -794,7 +823,7 @@ export function ChatFiles({ status, toast }: { status: Status; toast: Toast }) {
           刷新文件
         </button>
       </div>
-      <p>仅本机参与的私聊和群聊。接收的文件需要对方在线才能打开或下载。</p>
+      <p>群文件可从本机或已下载的在线群成员获取。私聊文件需要分享者在线。</p>
       <div className={'conversationFiles ' + (tiles ? 'tiles' : '')}>
         {filtered.map((m) => (
           <div key={m.id}>

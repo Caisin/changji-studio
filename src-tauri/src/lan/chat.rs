@@ -4,6 +4,8 @@ use cap_std::fs::Dir;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::BTreeMap;
 mod delivery;
+mod replicas;
+mod replies;
 mod uploads;
 pub(super) use uploads::Upload;
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -57,6 +59,7 @@ pub(super) fn open(home: &Path) -> Result<Connection> {
  CREATE INDEX IF NOT EXISTS new_alerts ON alerts(priority,seq) WHERE unread=1;
  CREATE INDEX IF NOT EXISTS incoming_alerts ON alerts(seq) WHERE unread=1;
  CREATE TABLE IF NOT EXISTS receipts(id TEXT NOT NULL REFERENCES messages(id),peer TEXT NOT NULL,queued INTEGER NOT NULL,PRIMARY KEY(id,peer));
+ CREATE TABLE IF NOT EXISTS replicas(id TEXT NOT NULL REFERENCES messages(id),path TEXT NOT NULL,seal TEXT NOT NULL,listing TEXT,blob TEXT,PRIMARY KEY(id,path));
  CREATE INDEX IF NOT EXISTS send_receipts ON receipts(peer) WHERE queued=1;")?;
     Ok(db)
 }
@@ -118,6 +121,10 @@ impl Lan {
         match op {
             "chat_confirm" => self.confirm(text(v, "id")?),
             "chat_paste" => self.paste(v, chosen),
+            "chat_drop" => {
+                ensure!(!chosen.is_empty(), "未读取到拖放文件");
+                self.paste(v, chosen)
+            }
             s if s.starts_with("chat_upload_") => self.upload_chat(s, v),
             "chat_flush" => {
                 self.flush_chat()?;
@@ -136,13 +143,17 @@ impl Lan {
                     item["unread"] = json!(row.get::<_, i64>(1)?);
                     let card = row.get::<_, Option<String>>(3)?;
                     let body = row.get::<_, Option<String>>(2)?.unwrap_or_default();
-                    item["last"] = if body.is_empty() {
+                    item["last"] = if replies::split(&body).0.is_empty() {
                         card.map(|s| serde_json::from_str::<Value>(&s))
                             .transpose()?
                             .unwrap_or_default()["name"]
                             .clone()
                     } else {
-                        json!(body.chars().take(170).collect::<String>())
+                        json!(replies::split(&body)
+                            .0
+                            .chars()
+                            .take(170)
+                            .collect::<String>())
                     };
                     item["time"] = json!(row.get::<_, Option<i64>>(4)?);
                     data.push(item)
@@ -243,21 +254,29 @@ impl Lan {
                     .unwrap_or(i64::MAX);
                 let mut data = vec![];
                 {
-                    let mut stmt=db.prepare("SELECT m.seq,m.id,m.sender,m.body,m.card,m.created,
+                    let target = v["target"].as_str();
+                    let filter = if target.is_some() { "AND m.id=?7" } else { "" };
+                    let sql=format!("SELECT m.seq,m.id,m.sender,m.body,m.card,m.created,
                      (SELECT count(*) FROM pending WHERE id=m.id),s.proof,a.waiting,
                      (SELECT count(*) FROM receipts WHERE id=m.id AND queued=0),s.via
                      FROM messages m LEFT JOIN signed s ON s.seq=m.seq LEFT JOIN alerts a ON a.seq=m.seq
-                     WHERE m.room=?1 AND (m.created,m.seq)<(?2,?3) AND (?4=0 OR m.card!='null')
+                     WHERE m.room=?1 {filter} AND (m.created,m.seq)<(?2,?3) AND (?4=0 OR m.card!='null')
                      AND (?5='' OR instr(lower(m.body||' '||coalesce(json_extract(m.card,'$.name'),'')),lower(?5))>0)
-                     AND (?6=0 OR a.waiting=1) ORDER BY m.created DESC,m.seq DESC LIMIT 100")?;
-                    let mut rows = stmt.query(params![
+                     AND (?6=0 OR a.waiting=1) ORDER BY m.created DESC,m.seq DESC LIMIT 100");
+                    let mut stmt = db.prepare_cached(&sql)?;
+                    let args = params![
                         rid,
                         time,
                         before,
                         v["files"] == true,
                         v["query"].as_str().unwrap_or(""),
                         v["waiting"] == true
-                    ])?;
+                    ];
+                    let mut bound = args.to_vec();
+                    if let Some(ref id) = target {
+                        bound.push(id);
+                    }
+                    let mut rows = stmt.query(bound.as_slice())?;
                     while let Some(r) = rows.next()? {
                         let p = r
                             .get::<_, Option<String>>(7)?
@@ -266,10 +285,18 @@ impl Lan {
                             .unwrap_or_default();
                         let author = r.get::<_, String>(2)?;
                         let relay = r.get::<_, Option<String>>(10)?.filter(|s| s != &author);
-                        data.push(json!({"seq":r.get::<_,i64>(0)?,"id":r.get::<_,String>(1)?,"from":author,"text":r.get::<_,String>(3)?,"file":serde_json::from_str::<Value>(r.get_ref(4)?.as_str()?)?,"time":r.get::<_,i64>(5)?,"pending":r.get::<_,i64>(6)?,"ding":p.ding,"mentions":p.mentions,"waiting":r.get::<_,Option<bool>>(8)?.unwrap_or(false),"confirmed":r.get::<_,i64>(9)?,"relay":relay}));
+                        let (body, reference) = replies::split(r.get_ref(3)?.as_str()?);
+                        let quote = reference
+                            .map(|id| replies::quote(&db, rid, id))
+                            .transpose()?;
+                        data.push(json!({"seq":r.get::<_,i64>(0)?,"id":r.get::<_,String>(1)?,"from":author,"text":body,"quote":quote,"file":serde_json::from_str::<Value>(r.get_ref(4)?.as_str()?)?,"time":r.get::<_,i64>(5)?,"pending":r.get::<_,i64>(6)?,"ding":p.ding,"mentions":p.mentions,"waiting":r.get::<_,Option<bool>>(8)?.unwrap_or(false),"confirmed":r.get::<_,i64>(9)?,"relay":relay}));
                     }
                 }
-                if v["before"].is_null() && v["hidden"] != true && v["waiting"] != true {
+                if v["target"].is_null()
+                    && v["before"].is_null()
+                    && v["hidden"] != true
+                    && v["waiting"] != true
+                {
                     let tx = db.transaction()?;
                     if tx.execute("UPDATE rooms SET unread=0 WHERE unread>0 AND id=?", [rid])? > 0 {
                         tx.execute(
@@ -344,26 +371,6 @@ impl Lan {
         let r: Room = serde_json::from_str(&info)?;
         ensure!(r.people.contains_key(peer), "无权访问该会话文件");
         files::walk(files::base(&self.home, SHARES)?, &path[1..])
-    }
-    pub(super) fn serve_chat_file(
-        &self,
-        ch: &mut Channel,
-        op: &str,
-        path: &[String],
-        req: &Value,
-        epoch: usize,
-    ) -> Result<()> {
-        let dir = self.chat_dir(&ch.peer, path)?;
-        if op == "list" {
-            return ch.send(files::list(&dir)?);
-        }
-        ensure!(op == "get", "会话文件为只读");
-        let (f, len) = files::get(&dir, text(req, "name")?)?;
-        ch.send(json!({"size":len}))?;
-        files::send(f, ch, len, |_| {
-            ensure!(self.epoch.load(SeqCst) == epoch, "已离线");
-            Ok(())
-        })
     }
     pub(super) fn open_own(&self, path: &[String], n: &str, folder: bool) -> Result<()> {
         let (root, dir) = if path.first().is_some_and(|s| s == MARKER) {
