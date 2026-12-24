@@ -202,3 +202,131 @@
 .directoryPage .directoryRow > div {
   flex-wrap: wrap;
 }
+
+.studioDirectory .directoryRow:not(.localOnly) {
+  grid-template-columns:
+    minmax(110px, 1.1fr) minmax(78px, 0.6fr) minmax(95px, 1fr) minmax(95px, 0.7fr)
+    220px;
+  gap: 12px;
+  padding: 15px 20px;
+}
+.studioDirectory .directoryRow.localOnly {
+  grid-template-columns: 1fr auto;
+}
+.studioDirectory .directoryRow b small {
+  display: block;
+  font-weight: 400;
+  margin-top: 4px;
+  font-size: 12px;
+  color: #737c94;
+}
+.studioDirectory .directoryRow b i {
+  width: 36px;
+  height: 36px;
+  font-size: 15px;
+}
+.studioDirectory .directoryTitle:not(.localOnly) {
+  padding-block: 11px;
+  color: #656f87;
+}
+.presenceLabel {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  background: #f1f3f7;
+  color: #606b81;
+  white-space: nowrap;
+}
+.presenceLabel:before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9ba5b7;
+}
+.presenceLabel[data-state='在线'] {
+  background: #e7f8f2;
+  color: #14755a;
+}
+.presenceLabel[data-state='在线']:before {
+  background: #15af80;
+}
+.presenceLabel[data-state='待关联'] {
+  background: #fff4df;
+  color: #986018;
+}
+.presenceLabel[data-state='待关联']:before {
+  background: #d49433;
+}
+.directoryDevices {
+  color: #717a90;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.directoryDevices svg,
+.directoryActions svg,
+.accessCount svg {
+  width: 15px;
+  height: 15px;
+}
+.directoryDevices svg {
+  vertical-align: -3px;
+  margin-right: 5px;
+}
+.accessCount {
+  justify-self: start;
+  color: var(--purple);
+  gap: 3px;
+  font-size: 13px;
+}
+.studioDirectory .directoryActions .lite {
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: #f6f5ff;
+  border-color: #e7e2ff;
+}
+.directoryActions .icon[aria-expanded='true'] {
+  background: var(--tint);
+  color: var(--purple);
+}
+.studioDirectory .directoryRow.expanded {
+  background: #fbfbff;
+}
+.studioDirectory .directoryRow .directoryMore {
+  grid-column: 1/-1;
+  border-top: 1px solid var(--line);
+  padding: 13px 0 0;
+  gap: 18px;
+  color: var(--dim);
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.directoryMore span {
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+.studioDirectory .removePerson {
+  color: #b93447;
+}
+.studioDirectory .directoryTools + .directoryTools {
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 1120px) {
+  .studioDirectory .directoryRow:not(.localOnly) {
+    padding: 12px;
+    gap: 7px;
+    grid-template-columns: minmax(96px, 1fr) 70px minmax(80px, 1fr) 83px 206px;
+  }
+  .studioDirectory .directoryActions .lite {
+    padding: 6px;
+  }
+  .studioDirectory .directoryTools input {
+    width: 192px;
+  }
+}

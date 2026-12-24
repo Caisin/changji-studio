@@ -300,8 +300,45 @@ enum BatchTarget<'a> {
     Project(&'a str),
 }
 
+impl Access {
+    fn member_projects(&self, db: &Value, cfg: &Settings) -> Result<Value> {
+        let active: HashSet<_> = db["projects"]
+            .as_array()
+            .context("项目清单不可用")?
+            .iter()
+            .filter(|p| p["stage"] != "discard" && p["deletedAt"].is_null())
+            .filter_map(|p| p["id"].as_str())
+            .collect();
+        let mut members: HashMap<_, std::collections::BTreeSet<&str>> = db["members"]
+            .as_array()
+            .context("成员清单不可用")?
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .map(|id| (id, Default::default()))
+            .collect();
+        for pass in self
+            .passes
+            .values()
+            .filter(|p| !p.revoked && !p.link() && active.contains(p.project.as_str()))
+        {
+            if let Some(projects) = members.get_mut(pass.member_id(cfg)) {
+                projects.insert(&pass.project);
+            }
+        }
+        Ok(json!(members))
+    }
+}
 impl Lan {
     pub fn invite_action(&self, op: &str, v: &Value) -> Result<Value> {
+        if op == "member_projects" {
+            // A direct grant and multiple linked devices can refer to the same project.
+            let store = self.store.lock().unwrap();
+            let db = store.load()?.db;
+            let mut access = self.access.lock().unwrap();
+            access.sync_studio(&db, None)?;
+            let cfg = self.config.lock().unwrap();
+            return access.member_projects(&db, &cfg);
+        }
         if matches!(op, "member_rights" | "batch_rights" | "batch_members") {
             let store = self.store.lock().unwrap();
             let db = store.load()?.db;
@@ -734,6 +771,17 @@ mod tests {
         }
         access.add_member("p1", "m1")?;
         access.add_member("p2", "m1")?;
+        assert_eq!(
+            access.member_projects(&db, &cfg)?,
+            json!({"m1":["p1","p2"],"m2":["p1"],"m3":["p1"]})
+        );
+        let mut archived = db.clone();
+        archived["projects"][0]["deletedAt"] = json!("2026-02-01");
+        archived["projects"][1]["stage"] = json!("discard");
+        assert_eq!(
+            access.member_projects(&archived, &cfg)?,
+            json!({"m1":[],"m2":[],"m3":[]})
+        );
         let ro = json!({"report":false,"details":false,"edit":false,"team":false,"deliver":false,"assign":false,"export":false});
         let apply = |a: &mut Access, v: &Value| {
             a.batch_rights(&db, &cfg, BatchTarget::Project("p1"), Some(v))
@@ -768,6 +816,10 @@ mod tests {
         );
         access.rules.execute_batch("DROP TRIGGER reject_remove;")?;
         assert_eq!(apply(&mut access, &remove)?, json!({"m3":before["m3"]}));
+        assert_eq!(
+            access.member_projects(&db, &cfg)?,
+            json!({"m1":["p2"],"m2":[],"m3":["p1"]})
+        );
         assert!(!access.has("c", "m2"));
         assert!(apply(&mut access, &remove).is_err());
         drop(access);

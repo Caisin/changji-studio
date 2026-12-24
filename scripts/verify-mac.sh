@@ -31,7 +31,7 @@ for (const marker of ['local-media.sqlite3','data-location.json','统计已过�
  assert(binary.includes(marker),'未找到群文件或回复校验 '+marker)
 }
 const frontend=fs.readdirSync('dist/assets').filter(name=>/^(index|ChatEditor)-.*\.js$/.test(name)).map(name=>fs.readFileSync('dist/assets/'+name,'utf8')).join('')
-for (const marker of ['合并旧附件','按会话清理','搜索会话','task_comment_drop','discussion-drop','临时文件范围','清理临时文件','下次启动时迁移','task_comment_post','搜索可提及成员','发送评论','chat_task_inbox','chat_task_read','搜索任务通知','查看并验收','放大输入框','还原输入框','task_submit','管理任务类型','验收通过','chat_drop','引用回复','下载当前目录','预览目录']) {
+for (const marker of ['搜索权限项目','筛选成员授权','邀请与设备','已授权项目','合并旧附件','按会话清理','搜索会话','task_comment_drop','discussion-drop','临时文件范围','清理临时文件','下次启动时迁移','task_comment_post','搜索可提及成员','发送评论','chat_task_inbox','chat_task_read','搜索任务通知','查看并验收','放大输入框','还原输入框','task_submit','管理任务类型','验收通过','chat_drop','引用回复','下载当前目录','预览目录']) {
  assert(frontend.includes(marker),'未找到目录预览或聊天交互 '+marker)
 }
 assert(binary.includes('studios.sqlite3'),'缺少多工作室清单')

@@ -340,7 +340,7 @@ function App({
   const memberMode = !!remote
   const [page, setPage] = useState<Page>(initial),
     [shareByMember, showShare] = useState(false),
-    [shareId, selectPerson] = useState(''),
+    [shareTarget, selectPerson] = useState({ id: '', assignedOnly: false }),
     [chatId, setChat] = useState(target ? TASK_ROOM : ''),
     [localDb, setDb] = useState<DB>(empty),
     [example, setExample] = useState(false),
@@ -900,7 +900,7 @@ function App({
         onClick={() => {
           if (key === 'rights') {
             showShare(false)
-            selectPerson('')
+            selectPerson({ id: '', assignedOnly: false })
           }
           go(key)
         }}
@@ -3203,7 +3203,7 @@ function App({
       onFind={() => (remote ? go('mine') : join('', 'mine', page))}
       onShare={() => {
         showShare(true)
-        selectPerson('')
+        selectPerson({ id: '', assignedOnly: false })
         go('rights')
       }}
       onJoin={(id) => {
@@ -3508,8 +3508,8 @@ function App({
                 bind={(mid) => edit({ type: 'bind', mid, device: '' })}
                 rights={
                   realLan
-                    ? (id) => {
-                        selectPerson(id)
+                    ? (id, assignedOnly = false) => {
+                        selectPerson({ id, assignedOnly })
                         showShare(true)
                         go('rights')
                       }
@@ -3525,7 +3525,7 @@ function App({
               <PermissionPage
                 key={String(shareByMember)}
                 byMember={shareByMember}
-                person={shareId}
+                person={shareTarget}
                 add={addPerson}
                 db={db}
                 lan={lan}

@@ -1,8 +1,21 @@
 import { Paged } from './Paged'
 import { useEffect, useRef, useState, useId } from 'react'
-import { ChevronDown, Check, Plus, Search, Users, Monitor, Pencil, Trash2 } from 'lucide-react'
+import {
+  ChevronDown,
+  Check,
+  Plus,
+  Search,
+  Users,
+  Monitor,
+  Pencil,
+  Trash2,
+  Ellipsis,
+  MessageCircle,
+  ShieldCheck,
+  ChevronRight,
+} from 'lucide-react'
 import { type DB, type Member, groupName } from './model'
-import { type Peer, type Status, peerLabel, fingerprint } from './lanApi'
+import { type Peer, type Status, peerLabel, fingerprint, command } from './lanApi'
 import './members.css'
 
 type Option = { id: string; name: string; detail: string }
@@ -141,6 +154,27 @@ export function available(db: DB, peers: Peer[]) {
     }))
 }
 
+export function memberDevices(status?: Status) {
+  const result = new Map<string, Peer[]>()
+  for (const p of status?.peers ?? []) {
+    const id = p.grant?.member
+    if (!id) continue
+    if (!result.has(id)) result.set(id, [])
+    result.get(id)!.push(p)
+  }
+  return result
+}
+export function presence(linked: Peer[] = [], online = false) {
+  return !linked.length ? '待关联' : online && linked.some((p) => p.ip) ? '在线' : '离线'
+}
+export function Presence({ state }: { state: string }) {
+  return (
+    <span className="presenceLabel" data-state={state}>
+      {state}
+    </span>
+  )
+}
+
 export function Directory({
   db,
   status,
@@ -160,7 +194,7 @@ export function Directory({
   add: (device?: string) => void
   modify: (m: Member) => void
   remove: (id: string) => void
-  rights?: (id: string) => void
+  rights?: (id: string, assignedOnly?: boolean) => void
   bind: (id: string) => void
   settings: () => void
 }) {
@@ -168,34 +202,57 @@ export function Directory({
   const [filter, select] = useState('')
   const [state, setState] = useState('全部')
   const peers = status?.peers ?? []
-  const byMember = new Map<string, Peer[]>()
-  for (const p of peers) {
-    const id = p.grant?.member
-    if (!id) continue
-    if (!byMember.has(id)) byMember.set(id, [])
-    byMember.get(id)!.push(p)
-  }
+  const [expanded, expand] = useState('')
+  const [access, setAccess] = useState<Record<string, string[]> | null>()
+  const real = !!rights
+  useEffect(() => {
+    if (!real) return
+    let live = true
+    let timer = 0
+    async function load() {
+      try {
+        const projects = await command<Record<string, string[]>>('member_projects')
+        if (live) setAccess(projects)
+      } catch {
+        if (live) setAccess(null)
+      }
+      if (live) timer = window.setTimeout(load, 10000)
+    }
+    void load()
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [real, db.rev, status?.id])
+  const titles = new Map(db.projects.map((p) => [p.id, p.title]))
+  const byMember = memberDevices(status)
   const people = db.members
     .map((m) => {
       const linked = byMember.get(m.id) ?? []
-      return { ...m, linked, online: linked.some((p) => p.ip) }
+      return { ...m, linked, state: presence(linked, status?.online) }
     })
-    .sort((a, b) => Number(b.online) - Number(a.online))
+    .sort((a, b) => Number(b.state === '在线') - Number(a.state === '在线'))
   const matches = (s: string) => s.toLowerCase().includes(query.trim().toLowerCase())
   const visible = people.filter(
     (m) =>
-      (state === '全部' ||
-        (state === '在线' ? m.online : state === '待关联' ? !m.linked.length : !m.online)) &&
+      (state === '全部' || m.state === state) &&
       (!filter || filter === m.group) &&
-      matches([m.name, groupName(db, m.group), ...m.linked.map(peerLabel)].join(' ')),
+      matches(
+        [
+          m.name,
+          groupName(db, m.group),
+          ...m.linked.flatMap((p) => [peerLabel(p), p.name, p.ip, fingerprint(p.id)]),
+        ].join(' '),
+      ),
   )
   const devices = available(db, peers).filter((o) => matches(o.name + ' ' + o.detail))
   const groups = db.groups.filter((g) => /^[ae]/.test(g.id))
-  const online = people.filter((m) => m.online).length
+
   return (
-    <div className="directoryPage">
+    <div className="directoryPage studioDirectory">
       <div className="heading">
         <h1>成员列表</h1>
+        <small>工作室共 {people.length} 人</small>
         <div className="spacer" />
         {actions}
         <button className="btn primary" onClick={() => (groups.length ? add() : settings())}>
@@ -206,16 +263,14 @@ export function Directory({
       <section className="card">
         <div className="directoryTools">
           <div className="teamFilters">
-            {[
-              ['全部', people.length],
-              ['在线', online],
-              ['离线', people.length - online],
-              ['待关联', people.filter((m) => !m.linked.length).length],
-            ].map(([k, n]) => (
-              <button key={k} aria-pressed={state === k} onClick={() => setState(String(k))}>
-                {k} <small>{n}</small>
-              </button>
-            ))}
+            {(real ? ['全部', '在线', '离线', '待关联'] : ['全部']).map((k) => {
+              const n = k === '全部' ? people.length : people.filter((m) => m.state === k).length
+              return (
+                <button key={k} aria-pressed={state === k} onClick={() => setState(String(k))}>
+                  {k} <small>{n}</small>
+                </button>
+              )
+            })}
           </div>
           <div className="spacer" />
           <label>
@@ -237,66 +292,140 @@ export function Directory({
             ))}
           </select>
         </div>
-        <div className="directoryRow directoryTitle">
-          <span>成员</span>
-          <span>所属分组</span>
-          <span>状态</span>
-          <span>关联设备</span>
+        <div className={'directoryRow directoryTitle' + (!real ? ' localOnly' : '')}>
+          <span>成员 / 分组</span>
+          {real && (
+            <>
+              <span>连接状态</span>
+              <span>关联设备</span>
+              <span>已授权项目</span>
+            </>
+          )}
           <span>操作</span>
         </div>
         <Paged items={visible} scope={query + filter + state}>
-          {(m) => (
-            <div key={m.id} className="directoryRow">
-              <b>
-                <i>{Array.from(m.name)[0]}</i>
-                {m.name}
-              </b>
-              <span>{groupName(db, m.group)}</span>
-              <span className="memberPresence">
-                <i className={'lanDot ' + (m.online ? 'on' : '')} />
-                {m.online ? '在线' : '离线'}
-              </span>
-              <span>{m.linked.length ? m.linked.map(peerLabel).join('、') : '待关联'}</span>
-              <div>
+          {(m) => {
+            const projects = access?.[m.id]
+            const manage = expanded === m.id
+            const more = (
+              <>
+                {!!m.linked.length && (
+                  <button type="button" className="link" onClick={() => bind(m.id)}>
+                    <Monitor />
+                    关联其他设备
+                  </button>
+                )}
+                <button type="button" className="link" onClick={() => modify(m)}>
+                  <Pencil />
+                  编辑成员
+                </button>
+                <button type="button" className="link removePerson" onClick={() => remove(m.id)}>
+                  <Trash2 />
+                  移除成员
+                </button>
+              </>
+            )
+            return (
+              <div
+                key={m.id}
+                className={'directoryRow' + (!real ? ' localOnly' : '') + (manage ? ' expanded' : '')}
+              >
+                <b>
+                  <i>{Array.from(m.name)[0]}</i>
+                  <span>
+                    {m.name}
+                    <small>{groupName(db, m.group)}</small>
+                  </span>
+                </b>
                 {rights && (
                   <>
-                    <button
-                      className="link"
-                      onClick={() =>
-                        m.linked.length
-                          ? message?.((m.linked.find((p) => p.ip) ?? m.linked[0]).id)
-                          : bind(m.id)
-                      }
+                    <Presence state={m.state} />
+                    <span
+                      className="directoryDevices"
+                      title={m.linked
+                        .map((p) => (p.name || peerLabel(p)) + ' · ' + fingerprint(p.id))
+                        .join('、')}
                     >
-                      {m.linked.length ? '发消息' : '关联设备'}
+                      {m.linked.length ? (
+                        <>
+                          <Monitor />
+                          {m.linked[0].name || peerLabel(m.linked[0])}
+                          {m.linked.length > 1 ? ' 等 ' + m.linked.length + ' 台' : ''}
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </span>
+                    <button
+                      className="accessCount"
+                      title={projects?.map((id) => titles.get(id)).join('、') || '查看项目权限'}
+                      onClick={() => rights(m.id, !!projects?.length)}
+                    >
+                      {projects
+                        ? projects.length
+                          ? projects.length + ' 个项目'
+                          : '未授权'
+                        : access === null
+                          ? '查看权限'
+                          : '读取中'}
+                      <ChevronRight />
                     </button>
-                    <button className="link" onClick={() => rights(m.id)}>
-                      设置权限
-                    </button>
-                    {!!m.linked.length && (
-                      <button
-                        className="icon"
-                        title={'关联其他设备 ' + m.name}
-                        onClick={() => bind(m.id)}
-                      >
-                        <Monitor />
-                      </button>
-                    )}
                   </>
                 )}
-                <button className="icon" title={'编辑成员 ' + m.name} onClick={() => modify(m)}>
-                  <Pencil />
-                </button>
-                <button
-                  className="icon danger"
-                  title={'移除成员 ' + m.name}
-                  onClick={() => remove(m.id)}
-                >
-                  <Trash2 />
-                </button>
+                <div className="directoryActions">
+                  {rights ? (
+                    <>
+                      <button
+                        className="link"
+                        onClick={() =>
+                          m.linked.length
+                            ? message?.((m.linked.find((p) => p.ip) ?? m.linked[0]).id)
+                            : bind(m.id)
+                        }
+                      >
+                        {m.linked.length ? (
+                          <>
+                            <MessageCircle />
+                            发消息
+                          </>
+                        ) : (
+                          <>
+                            <Monitor />
+                            关联设备
+                          </>
+                        )}
+                      </button>
+                      <button className="lite" onClick={() => rights(m.id)}>
+                        <ShieldCheck />
+                        设置权限
+                      </button>
+                      <button
+                        className="icon"
+                        aria-label={'管理成员 ' + m.name}
+                        title="管理成员"
+                        aria-expanded={manage}
+                        onClick={() => expand(manage ? '' : m.id)}
+                      >
+                        <Ellipsis />
+                      </button>
+                    </>
+                  ) : (
+                    more
+                  )}
+                </div>
+                {manage && real && (
+                  <div className="directoryMore">
+                    <span>
+                      {m.linked
+                        .map((p) => (p.name || peerLabel(p)) + ' · ' + fingerprint(p.id))
+                        .join('、') || '未绑定设备，关联后可访问授权项目'}
+                    </span>
+                    {more}
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            )
+          }}
         </Paged>
         {!visible.length && (
           <div className="directoryBlank">
@@ -317,6 +446,7 @@ export function Directory({
           <div className="directoryTools">
             <Monitor />
             <b>未关联的设备 · {devices.length}</b>
+            <small>添加为新成员，或在已有成员行中关联设备</small>
           </div>
           <Paged items={devices} scope={query}>
             {(o) => (
@@ -410,10 +540,7 @@ export function Nearby({
                 {peerLabel(p)}
               </b>
               <span>{p.ip || '—'}</span>
-              <span className="memberPresence">
-                <i className={'lanDot ' + (p.ip ? 'on' : '')} />
-                {p.ip ? '在线' : '离线'}
-              </span>
+              <Presence state={p.ip ? '在线' : '离线'} />
               <span>{fingerprint(p.id)}</span>
               <div>
                 <button className="link" onClick={() => message(p.id)}>

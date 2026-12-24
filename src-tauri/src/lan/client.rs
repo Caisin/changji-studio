@@ -208,7 +208,9 @@ impl Lan {
             "discover" => self.discover()?,
             "my_shares" | "share_rule" => return self.sharing_action(op, &v),
             "add_members" | "issue" | "invites" | "revoke" | "set_rights" | "member_rights"
-            | "batch_rights" | "batch_members" => return self.invite_action(op, &v),
+            | "batch_rights" | "batch_members" | "member_projects" => {
+                return self.invite_action(op, &v)
+            }
             "dismiss" => self.access.lock().unwrap().pending = None,
             "join" => {
                 let (host, ip, token) = invite::parse(text(&v, "link")?)?;

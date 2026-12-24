@@ -4,6 +4,7 @@ import { groupName, projectCode, stages, type DB, type Project } from './model'
 import { Check, Search, X, RefreshCw, SlidersHorizontal, CircleMinus } from 'lucide-react'
 import type { Status } from './lanApi'
 import { command } from './lanApi'
+import { memberDevices, presence, Presence } from './Members'
 import './rights.css'
 
 const labels = {
@@ -41,6 +42,19 @@ const presets: Record<string, Rights> = {
 const keys = Object.keys(labels) as (keyof Rights)[]
 export function rightsLabel(r: Rights) {
   return Object.entries(presets).find(([, v]) => keys.every((k) => r[k] === v[k]))?.[0] || '自定义'
+}
+export function RoleLabel({ rights }: { rights: Rights }) {
+  const role = rightsLabel(rights)
+  const scope =
+    keys
+      .filter((k) => rights[k])
+      .map((k) => labels[k])
+      .join('、') || '仅查看摘要与本人任务'
+  return (
+    <strong className="assigned" data-role={role} title={scope}>
+      {role}
+    </strong>
+  )
 }
 export function RightsSummary({ rights }: { rights: Rights }) {
   return (
@@ -82,18 +96,25 @@ export function RightsEditor({
     if (!d.details) d.edit = false
     set(d)
   }
+  const parts: { label: string; items: (keyof Rights)[] }[] = [
+    { label: '项目资料', items: ['details', 'edit', 'export'] },
+    { label: '任务协作', items: ['report', 'team', 'assign'] },
+    { label: '交付管理', items: ['deliver'] },
+  ]
+  const role = rightsLabel(draft)
   return (
     <div className="rightsEditor">
-      <div className="lanLine">
-        <b>{name} · 项目权限</b>
-        <div className="spacer" />
+      <div className="editorSubject">
+        <b>{name}</b>
+        <RoleLabel rights={draft} />
+      </div>
+      <div className="editorPresets">
         {Object.entries(presets).map(([label, r]) => (
           <button
             type="button"
             key={label}
             disabled={busy}
-            aria-pressed={rightsLabel(draft) === label}
-            className="lite"
+            aria-pressed={role === label}
             onClick={() => set(r)}
           >
             {label}
@@ -101,22 +122,38 @@ export function RightsEditor({
         ))}
       </div>
       <div className="rightsOptions">
-        {keys.map((k) => (
-          <label key={k}>
-            <input
-              type="checkbox"
-              disabled={busy}
-              checked={draft[k]}
-              onChange={(e) => toggle(k, e.target.checked)}
-            />
-            {labels[k]}
-          </label>
+        {parts.map((part) => (
+          <div key={part.label}>
+            <b>{part.label}</b>
+            {part.items.map((k) => (
+              <label key={k}>
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={draft[k]}
+                  onChange={(e) => toggle(k, e.target.checked)}
+                />
+                {labels[k]}
+              </label>
+            ))}
+          </div>
         ))}
       </div>
-      <p>
+      <p className="rightsHint">
         {!count && '仅对当前项目生效。'}
-        已关联的设备共用该成员权限。「回报本人进度」允许成员在可见任务内评论和发送附件，负责人和协作成员还可提交任务与成果文件。管理员在任务中心验收。派单可使用工作室人员名单。删除、恢复和授权始终由管理员操作。
+        {!keys.some((k) => draft[k])
+          ? '仅查看项目摘要和本人的任务。'
+          : draft.report
+            ? '可在可见任务中评论、发附件。负责人和协作成员可提交成果。'
+            : '不能回报进度、提交成果或参与评论。'}
+        删除、恢复、验收和授权由管理员操作。
       </p>
+      <details className="rightsRules">
+        <summary>权限联动与设备共享规则</summary>
+        <p>
+          编辑资料会同时开启查看详情。排期与派单需要查看团队任务和回报进度，并可使用工作室人员名单。取消所需权限会同步关闭依赖项。已绑定设备共用成员权限，共享目录单独授权。
+        </p>
+      </details>
       <div className="lanLine">
         <div className="spacer" />
         <button type="button" className="lite" disabled={busy} onClick={cancel}>
@@ -247,9 +284,14 @@ export function BatchPermissions({
   status,
   toast,
   initial,
-}: BatchProps & { initial: string }) {
-  const [person, choose] = useState(initial)
+}: BatchProps & { initial: { id: string; assignedOnly: boolean } }) {
+  const [person, choose] = useState(initial.id)
+  const pickedMember = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    pickedMember.current?.scrollIntoView({ block: 'nearest' })
+  }, [person])
   const [query, search] = useState('')
+  const devices = memberDevices(status)
   const member = db.members.find((m) => m.id === person) ?? db.members[0]
   const visible = db.members.filter((m) =>
     (groupName(db, m.group) + m.name).toLowerCase().includes(query.trim().toLowerCase()),
@@ -261,9 +303,6 @@ export function BatchPermissions({
 
   return (
     <>
-      <p className="intro">
-        分享当前工作室给指定成员。默认只分享勾选的项目。离线成员也可授权，关联设备后即可访问。
-      </p>
       <div className="batchRights">
         <section className="card">
           <div className="batchHeader">
@@ -282,18 +321,19 @@ export function BatchPermissions({
           </label>
           <div className="batchPeople">
             {visible.map((m) => {
-              const linked = status?.peers.filter((p) => p.grant?.member === m.id) ?? []
-              const online = linked.some((p) => p.ip) && status?.online
               return (
-                <button key={m.id} aria-pressed={m.id === member.id} onClick={() => choose(m.id)}>
+                <button
+                  ref={m.id === member.id ? pickedMember : null}
+                  key={m.id}
+                  aria-pressed={m.id === member.id}
+                  onClick={() => choose(m.id)}
+                >
                   <span className="batchAvatar">{Array.from(m.name)[0]}</span>
                   <span>
                     <b>{m.name}</b>
                     <small>{groupName(db, m.group)}</small>
                   </span>
-                  <small className={online ? 'green' : ''}>
-                    {online ? '在线' : linked.length ? '离线' : '待关联'}
-                  </small>
+                  <Presence state={presence(devices.get(m.id), status?.online)} />
                 </button>
               )
             })}
@@ -303,6 +343,7 @@ export function BatchPermissions({
         <BatchProjects
           key={member.id}
           mid={member.id}
+          assignedOnly={initial.assignedOnly && initial.id === member.id}
           name={groupName(db, member.group) + ' · ' + member.name}
           projects={projects}
           toast={toast}
@@ -314,11 +355,13 @@ export function BatchPermissions({
 
 function BatchProjects({
   mid,
+  assignedOnly,
   name,
   projects,
   toast,
 }: {
   mid: string
+  assignedOnly: boolean
   name: string
   projects: Project[]
   toast: BatchProps['toast']
@@ -327,7 +370,7 @@ function BatchProjects({
   const [automatic, setAutomatic] = useState<Rights | null>(null)
   const [every, setEvery] = useState(false)
   const [query, search] = useState('')
-  const [filter, setFilter] = useState('all')
+  const [filter, setFilter] = useState(assignedOnly ? 'assigned' : 'all')
   const [picked, select] = useState<Set<string>>(new Set())
   const [err, fail] = useState('')
   const [busy, working] = useState(false)
@@ -546,19 +589,7 @@ function BatchProjects({
                   </small>
                 </span>
                 <span>{stages[p.stage]}</span>
-                <span
-                  className={r ? 'assigned' : ''}
-                  title={
-                    r
-                      ? keys
-                          .filter((k) => r[k])
-                          .map((k) => labels[k])
-                          .join('、')
-                      : '保存时自动加入'
-                  }
-                >
-                  {r ? rightsLabel(r) : '未加入'}
-                </span>
+                {r ? <RoleLabel rights={r} /> : <span>未加入</span>}
               </label>
             )
           })
@@ -688,36 +719,13 @@ function BatchRightsDialog({
   const { entries, revoke, skipped } = review
   const unit = target === '项目' ? ' 个项目' : ' 位成员'
   const count = entries.length + unit
-  const modal = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const dialog = modal.current!
-    dialog.showModal()
-    return () => dialog.close()
-  }, [])
   const added = entries.filter((e) => !e.before).length
   const updated = entries.length - added
   const first = entries[0]?.before ?? participant
   const mixed = entries.some((e) => keys.some((k) => (e.before ?? participant)[k] !== first[k]))
   const title = revoke ? '批量移除授权' : review.every ? '分享整个工作室' : '批量设置' + target + '权限'
-  return createPortal(
-    <dialog
-      className="batchModal"
-      ref={modal}
-      aria-label={title}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') e.stopPropagation()
-      }}
-      onCancel={(e) => {
-        e.preventDefault()
-        if (!busy) cancel()
-      }}
-    >
-      <div className="batchHeader">
-        <h2>{title}</h2>
-        <button type="button" className="icon" aria-label="关闭" disabled={busy} onClick={cancel}>
-          <X />
-        </button>
-      </div>
+  return (
+    <PermissionDialog title={title} busy={busy} close={cancel}>
       {revoke ? (
         <p>
           将移除 <b>{name}</b>{' '}
@@ -744,7 +752,7 @@ function BatchRightsDialog({
           <span key={e.id}>
             {revoke ? <CircleMinus /> : <Check />}
             {e.label}
-            {(revoke || target === '成员') && ' · ' + (e.before ? rightsLabel(e.before) : '新加入')}
+            {' · ' + (e.before ? rightsLabel(e.before) : '新加入')}
           </span>
         ))}
       </div>
@@ -781,6 +789,47 @@ function BatchRightsDialog({
           />
         </>
       )}
+    </PermissionDialog>
+  )
+}
+
+export function PermissionDialog({
+  title,
+  busy,
+  close,
+  children,
+}: {
+  title: string
+  busy: boolean
+  close: () => void
+  children: React.ReactNode
+}) {
+  const modal = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const dialog = modal.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  return createPortal(
+    <dialog
+      className="batchModal"
+      ref={modal}
+      aria-label={title}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') e.stopPropagation()
+      }}
+      onCancel={(e) => {
+        e.preventDefault()
+        if (!busy) close()
+      }}
+    >
+      <div className="batchHeader">
+        <h2>{title}</h2>
+        <button type="button" className="icon" aria-label="关闭" disabled={busy} onClick={close}>
+          <X />
+        </button>
+      </div>
+      {children}
     </dialog>,
     document.body,
   )

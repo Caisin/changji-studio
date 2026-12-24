@@ -1,20 +1,3 @@
-.rightsEditor {
-  background: #f7f7fd;
-  border: 1px solid #e1def7;
-  border-radius: 12px;
-  padding: 16px;
-  margin: 8px 0 14px;
-}
-.rightsEditor .lite[aria-pressed='true'] {
-  background: #e8e5ff;
-  color: var(--purple);
-}
-.rightsOptions {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
-  gap: 14px;
-  margin: 16px 0;
-}
 .rightsOptions label {
   display: flex;
   flex-direction: row;
@@ -58,25 +41,6 @@
   text-overflow: ellipsis;
   max-width: 35%;
 }
-.rightsPage {
-  max-width: 980px;
-  margin: auto;
-}
-.rightsPage .projectInvite {
-  background: white;
-  padding: 20px;
-  border: 1px solid var(--line);
-  border-radius: 13px;
-}
-.rightsPage .projectPick select {
-  min-width: 240px;
-  max-width: 54%;
-}
-.rightsPage .intro {
-  color: var(--dim);
-  margin: 10px 0 20px;
-  font-size: 13px;
-}
 .projectTasks {
   margin: 12px 0 16px;
   display: grid;
@@ -117,7 +81,6 @@
 .remoteApp .bottom .nav {
   flex-shrink: 0;
 }
-.projectPick,
 .batchHeader,
 .batchTools,
 .batchBar,
@@ -128,19 +91,12 @@
   align-items: center;
   gap: 10px;
 }
-.projectPick {
-  justify-content: space-between;
-  margin-bottom: 16px;
-}
-.projectPick .intro {
-  margin: 0;
-}
 .batchRights {
   display: grid;
-  grid-template-columns: minmax(210px, 26%) minmax(0, 1fr);
+  grid-template-columns: minmax(210px, 27%) minmax(0, 1fr);
   gap: 16px;
-  min-height: 395px;
-  height: clamp(395px, calc(100vh - 236px), 730px);
+  min-height: 354px;
+  flex: 1;
 }
 .batchRights .card {
   min-width: 0;
@@ -267,13 +223,6 @@
 .batchRow.picked {
   background: #f7f6ff;
 }
-.batchRow .assigned:last-of-type {
-  justify-self: start;
-  color: var(--purple);
-  background: var(--tint);
-  padding: 4px 8px;
-  border-radius: 6px;
-}
 .batchTop {
   background: #f7f8fc;
   color: var(--dim);
@@ -371,45 +320,6 @@
     gap: 6px;
   }
 }
-.rightsPage .inviteRoster {
-  max-height: min(34vh, 320px);
-}
-.projectInvite .memberSelectAll {
-  display: flex;
-  flex-direction: row;
-  gap: 8px;
-  align-items: center;
-  cursor: pointer;
-}
-.memberSelectAll input[type='checkbox'] {
-  accent-color: var(--purple);
-  width: 15px;
-  height: 15px;
-  margin: 0;
-}
-.projectInvite .inviteRoster label.picked {
-  border-color: #b3a8fa;
-  background: #f6f4ff;
-}
-.inviteRoster strong {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--purple);
-  white-space: nowrap;
-}
-.projectInvite .memberActions {
-  padding: 10px 0 0;
-  flex-wrap: wrap;
-}
-.inviteRoster em {
-  font-size: 12px;
-  font-style: normal;
-  color: var(--dim);
-  white-space: nowrap;
-}
-.projectInvite .inviteRoster {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
-}
 .batchBar {
   flex-wrap: wrap;
 }
@@ -472,4 +382,337 @@
   background: var(--tint);
   color: var(--purple);
   border-radius: 8px;
+}
+
+.rightsPage {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 118px);
+  min-height: 480px;
+  max-width: 1360px;
+  margin: auto;
+}
+.rightsPage .heading {
+  margin-bottom: 10px;
+}
+.rightsModes {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  border-bottom: 1px solid #dfe2ed;
+  margin-bottom: 16px;
+}
+.rightsModes button {
+  padding: 11px 3px 13px;
+  border-bottom: 3px solid transparent;
+  color: #677087;
+  font-weight: 550;
+  margin-bottom: -1px;
+}
+.rightsModes button[aria-pressed='true'] {
+  color: var(--purple);
+  border-color: currentColor;
+}
+.rightsModes small {
+  margin-left: auto;
+  color: #707991;
+  font-size: 13px;
+}
+.rightsPage .nearbyMembers {
+  margin: -4px 0 13px;
+  padding: 0;
+  min-height: 29px;
+}
+.rightsPage .nearbyMembers b {
+  color: #626b82;
+  font-weight: 500;
+}
+.rightsPage .batchHeader .lite {
+  padding: 6px 9px;
+}
+.rightsPage .batchHeader .lite svg {
+  width: 15px;
+  height: 15px;
+}
+.batchPeople .presenceLabel {
+  padding: 3px 6px;
+  font-size: 11px;
+  gap: 4px;
+}
+.batchPeople .projectChoices button,
+.projectChoices .batchAvatar {
+  border-radius: 8px;
+}
+.projectChoices button > svg {
+  width: 16px;
+}
+.batchRights .batchPeople button[aria-pressed='true'] {
+  background: #efecff;
+  color: #5b42db;
+}
+.batchRights .batchPeople button[aria-pressed='true'] small {
+  color: #6a60a7;
+}
+.batchRights .batchHeader {
+  padding: 15px 17px;
+}
+.batchRights .batchTools {
+  margin: 0 16px 14px;
+}
+.batchRights .batchTop,
+.rosterHead {
+  color: #66728a;
+  background: #f7f8fc;
+  font-size: 12px;
+  border-block: 1px solid var(--line);
+  padding-block: 10px;
+}
+.batchRights .batchBar {
+  background: white;
+  padding: 14px 16px;
+  flex-shrink: 0;
+}
+.batchRights .batchTable,
+.grantRoster {
+  scrollbar-width: thin;
+}
+.batchRights .batchBar .btn {
+  font-size: 13px;
+}
+.batchRights .batchBar .btn svg {
+  width: 16px;
+}
+.batchRights .batchBar .btn:disabled {
+  opacity: 0.5;
+}
+.batchRights .batchBar .btn.primary:disabled {
+  color: white;
+}
+.batchRights .batchRow:not(.batchTop) {
+  min-height: 64px;
+}
+.rosterLine {
+  display: grid;
+  grid-template-columns: 17px minmax(120px, 1fr) minmax(68px, 18%) minmax(72px, 20%) 60px;
+  padding: 12px 18px;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+}
+.rosterLine.rosterHead {
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.rosterLine > label {
+  display: grid;
+  grid-column: 1/5;
+  grid-template-columns: subgrid;
+  align-items: center;
+  cursor: pointer;
+  min-width: 0;
+}
+.rosterLine button,
+.rosterHead span:last-child {
+  justify-self: end;
+  font-size: 12px;
+}
+.rosterLine input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--purple);
+}
+.grantRoster {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+}
+.grantRoster .rosterLine:hover {
+  background: #fafbff;
+}
+.grantRoster .rosterLine.picked {
+  background: #f5f3ff;
+}
+.grantName {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.grantName b,
+.grantName small {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.grantName small,
+.rosterLine em {
+  font-style: normal;
+  color: #78829a;
+  font-size: 12px;
+}
+.assigned[data-role] {
+  font-size: 12px;
+  background: var(--tint);
+  color: #6148cf;
+  font-weight: 550;
+  justify-self: start;
+  padding: 4px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.assigned[data-role='仅查看'] {
+  background: #edf1f7;
+  color: #546479;
+}
+.assigned[data-role='执行成员'] {
+  background: #e5f6f1;
+  color: #177a63;
+}
+.assigned[data-role='自定义'] {
+  background: #e9f2ff;
+  color: #3268ae;
+}
+.embeddedInvite .batchTools {
+  margin: 0;
+}
+.embeddedInvite .batchTools select {
+  flex: none;
+  width: auto;
+}
+.embeddedInvite .grantRoster {
+  max-height: 210px;
+}
+.embeddedInvite .rosterLine {
+  padding: 8px 10px;
+  gap: 5px;
+}
+.embeddedInvite .memberActions {
+  padding: 0;
+  border: 0;
+}
+.embeddedInvite .memberActions button {
+  font-size: 12px;
+}
+.linkPanel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+.linkPanel .inviteLink {
+  width: 100%;
+}
+.linkPanel .passRow {
+  overflow-wrap: anywhere;
+}
+.linkPanel p {
+  margin: 0;
+  color: #737b92;
+  line-height: 1.6;
+}
+.batchModal .linkPanel {
+  margin-top: 14px;
+}
+.rightsEditor {
+  padding: 15px 0 0;
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+}
+.editorSubject,
+.editorPresets {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.editorSubject b {
+  overflow-wrap: anywhere;
+}
+.editorPresets {
+  border-radius: 9px;
+  background: #f3f4f9;
+  padding: 4px;
+  margin: 13px 0;
+  gap: 4px;
+}
+.editorPresets button {
+  flex: 1;
+  padding: 8px;
+  border-radius: 6px;
+  color: #626b81;
+  font-size: 13px;
+  font-weight: 550;
+}
+.editorPresets button[aria-pressed='true'] {
+  background: white;
+  color: var(--purple);
+  box-shadow: 0 1px 5px #29265719;
+}
+.rightsOptions > div {
+  display: grid;
+  grid-template-columns: 85px repeat(3, 1fr);
+  gap: 10px;
+  padding: 13px 4px;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.rightsOptions > div > b {
+  color: #59637c;
+  font-size: 13px;
+  font-weight: 500;
+}
+.rightsEditor .rightsHint {
+  margin: 12px 0 6px;
+  color: #626d83;
+}
+.rightsRules {
+  margin-bottom: 18px;
+  font-size: 12px;
+  color: var(--purple);
+}
+.rightsRules summary {
+  cursor: pointer;
+}
+@media (max-width: 1120px) {
+  .rightsPage {
+    height: calc(100vh - 110px);
+    min-height: 482px;
+  }
+  .rightsModes {
+    gap: 16px;
+    margin-bottom: 12px;
+  }
+  .rightsModes small {
+    font-size: 12px;
+  }
+  .batchRights .batchHeader {
+    padding: 12px;
+    gap: 6px;
+  }
+  .batchRights .batchTools {
+    margin: 0 12px 10px;
+  }
+  .batchRights .batchBar {
+    padding: 10px 11px;
+    gap: 6px;
+  }
+  .batchRights .batchBar .btn {
+    font-size: 12px;
+    padding: 7px;
+    gap: 5px;
+  }
+  .batchRights .rosterLine {
+    padding: 10px 12px;
+    gap: 6px;
+  }
+  .batchRights .studioScope {
+    margin: 0 12px 10px;
+    padding: 9px;
+  }
+  .batchRights .studioScope label {
+    margin: 0;
+    gap: 5px;
+    font-size: 12px;
+  }
 }

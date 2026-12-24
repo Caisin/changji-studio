@@ -872,6 +872,11 @@ fn batch_members_updates_only_selected_people_in_one_project() -> Result<()> {
         json!({"pid":"p2","members":["m1","m2"]}),
         vec![],
     )?;
+    let summary = |h: &Arc<Lan>| h.action("member_projects", json!({}), vec![]);
+    assert_eq!(
+        summary(&host)?,
+        json!({"m1":["p1","p2"],"m2":["p2"],"m3":["p1"]})
+    );
     let read = |h: &Arc<Lan>, mid: &str| h.action("member_rights", json!({"member":mid}), vec![]);
     let before = read(&host, "m1")?;
     let second = read(&host, "m2")?;
@@ -904,6 +909,10 @@ fn batch_members_updates_only_selected_people_in_one_project() -> Result<()> {
     assert_eq!(
         host.action("batch_members", remove, vec![])?,
         json!({"m3":other["p1"]})
+    );
+    assert_eq!(
+        summary(&host)?,
+        json!({"m1":["p2"],"m2":["p2"],"m3":["p1"]})
     );
     for mid in ["m1", "m2"] {
         assert_eq!(read(&host, mid)?, second);

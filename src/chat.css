@@ -404,17 +404,6 @@ aside nav .nav {
   white-space: nowrap;
   font-size: 12px;
 }
-.teamContent .directoryRow .memberPresence i {
-  width: 7px;
-  height: 7px;
-  background: #bdc5d2;
-}
-.teamContent .directoryRow .memberPresence i.on {
-  background: #29b28a;
-}
-.teamContent .directoryRow {
-  grid-template-columns: 1fr 0.9fr 62px 1fr 240px;
-}
 .teamContent .directoryRow:hover {
   background: #fafbff;
 }

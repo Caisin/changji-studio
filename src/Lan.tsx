@@ -38,15 +38,21 @@ import {
   Monitor,
   HardDrive,
   ArrowUp,
+  Search,
+  Users,
+  Clapperboard,
+  Link2,
 } from 'lucide-react'
 import { type DB, projectCode, groupName, stages, type Stage, empty } from './model'
 import { ChatFiles } from './Chat'
-import { MemberPicker, available } from './Members'
+import { MemberPicker, available, memberDevices, presence, Presence } from './Members'
 import { native } from './io'
 import './lan.css'
 import {
   type useSharedWorkspace,
   BatchPermissions,
+  PermissionDialog,
+  RoleLabel,
   BatchRightsActions,
   type BatchSave,
   RightsEditor,
@@ -1114,39 +1120,51 @@ type InviteRow = {
   expires: number
 }
 export function PermissionPage(
-  props: PageProps & { byMember?: boolean; person: string; add: (id?: string) => void },
+  props: PageProps & {
+    byMember?: boolean
+    person: { id: string; assignedOnly: boolean }
+    add: (id?: string) => void
+  },
 ) {
   const projects = props.db.projects.filter((p) => !p.deletedAt && p.stage !== 'discard')
   const [choice, select] = useState('')
   const [batch, switchBatch] = useState(!!props.byMember)
+  const [keyword, search] = useState('')
   const pid = projects.find((p) => p.id === choice)?.id || projects[0]?.id
+  const visible = projects.filter((p) =>
+    [p.title, projectCode(p.code), p.code, stages[p.stage]].some((t) =>
+      t.toLowerCase().includes(keyword.trim().toLowerCase()),
+    ),
+  )
+  const devices = available(props.db, props.lan.status?.peers ?? [])
   return (
     <div className="rightsPage">
       <div className="heading">
         <h1>成员权限</h1>
         <div className="spacer" />
         <DiscoverButton lan={props.lan} toast={props.toast} disabled={false} />
-        <button className="btn" onClick={() => props.add()}>
+        <button className="btn primary" onClick={() => props.add()}>
           <Plus />
           添加成员
         </button>
-        <div className="seg">
-          <button
-            className={!batch ? 'on' : ''}
-            aria-pressed={!batch}
-            onClick={() => switchBatch(false)}
-          >
-            按项目设置
-          </button>
-          <button className={batch ? 'on' : ''} aria-pressed={batch} onClick={() => switchBatch(true)}>
-            按成员批量设置
-          </button>
-        </div>
       </div>
-      {!!available(props.db, props.lan.status?.peers ?? []).length && (
+      <div className="rightsModes">
+        <button aria-pressed={!batch} onClick={() => switchBatch(false)}>
+          <Clapperboard />
+          按项目设置
+        </button>
+        <button aria-pressed={batch} onClick={() => switchBatch(true)}>
+          <Users />
+          按成员批量设置
+        </button>
+        <small>
+          {batch ? '选一位成员，勾选要授权或移除的项目' : '选一个项目，勾选要授权或移除的成员'}
+        </small>
+      </div>
+      {!!devices.length && (
         <div className="nearbyMembers">
-          <b>发现的设备</b>
-          {available(props.db, props.lan.status?.peers ?? []).map((o) => (
+          <b>发现的设备 · {devices.length}</b>
+          {devices.map((o) => (
             <button className="lite" title={o.detail} key={o.id} onClick={() => props.add(o.id)}>
               <Plus />
               {o.name} · {o.detail.split(' · ')[0]}
@@ -1162,27 +1180,48 @@ export function PermissionPage(
           status={props.lan.status}
           toast={props.toast}
         />
+      ) : pid ? (
+        <div className="batchRights">
+          <section className="card">
+            <div className="batchHeader">
+              <h2>选择项目</h2>
+              <small>{projects.length} 个</small>
+            </div>
+            <label className="batchSearch">
+              <Search />
+              <input
+                aria-label="搜索权限项目"
+                type="search"
+                value={keyword}
+                onChange={(e) => search(e.target.value)}
+                placeholder="搜索项目或编号"
+              />
+            </label>
+            <div className="batchPeople projectChoices" aria-label="权限项目">
+              {visible.map((p) => (
+                <button
+                  key={p.id}
+                  aria-pressed={pid === p.id}
+                  onClick={() => select(p.id)}
+                  title={p.title}
+                >
+                  <span className="batchAvatar">
+                    <Clapperboard />
+                  </span>
+                  <span>
+                    <b>{p.title}</b>
+                    <small>{projectCode(p.code) || '未编号'}</small>
+                  </span>
+                  {pid === p.id && <ChevronRight />}
+                </button>
+              ))}
+              {!visible.length && <p className="batchEmpty">没有匹配的项目</p>}
+            </div>
+          </section>
+          <ProjectInvite key={pid} pid={pid} {...props} always />
+        </div>
       ) : (
-        <>
-          <div className="projectPick">
-            <p className="intro">选择项目，勾选成员后批量设置或移除授权。文件共享单独授权。</p>
-            {pid && (
-              <select aria-label="权限项目" value={pid} onChange={(e) => select(e.target.value)}>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {projectCode(p.code)}　{p.title}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          {pid ? (
-            <ProjectInvite key={pid} pid={pid} {...props} always />
-          ) : (
-            <div className="card empty">请先创建项目，再分配成员权限。</div>
-          )}
-        </>
+        <div className="card empty">请先创建项目，再分配成员权限。</div>
       )}
     </div>
   )
@@ -1206,16 +1245,38 @@ export function ProjectInvite({
   const addr = ip || info?.ips[0] || ''
   const all = useRef<HTMLInputElement>(null)
   const project = db.projects.find((p) => p.id === pid)
-  const assigned = new Map(
-    (rows ?? [])
-      .filter((r) => r.kind !== 'link' && r.member)
-      .map((r) => [r.member, r.rights ?? participant]),
-  )
+  const [filter, setFilter] = useState('all')
+  const [showLinks, toggleLinks] = useState(false)
+  const [error, fail] = useState('')
+  const devices = memberDevices(info)
+  const grants = new Map<string, InviteRow>()
+  for (const r of rows ?? []) {
+    if (r.kind !== 'link' && r.member && (!grants.has(r.member) || r.kind === 'member'))
+      grants.set(r.member, r)
+  }
+  const assigned = new Map(Array.from(grants, ([id, r]) => [id, r.rights ?? participant]))
+  const assignedCount = db.members.filter((m) => assigned.has(m.id)).length
+  const byId = new Map(db.members.map((m) => [m.id, m]))
+  const extra = rows?.filter((r) => r.kind !== 'member' || !byId.has(r.member))
+  const [single, editMember] = useState<{ member: string; grant?: InviteRow }>()
+  const [issueError, setIssueError] = useState('')
+  const closeEditor = () => {
+    editMember(undefined)
+    configure('')
+    setIssueError('')
+  }
   const picked = new Set(members)
   const selected = db.members.filter((m) => picked.has(m.id))
   const canAdd = selected.length > 0 && selected.every((m) => !assigned.has(m.id))
-  const visible = db.members.filter((m) =>
-    (groupName(db, m.group) + m.name).toLowerCase().includes(query.trim().toLowerCase()),
+  const visible = db.members.filter(
+    (m) =>
+      (filter === 'all' ||
+        (filter === 'assigned'
+          ? assigned.has(m.id)
+          : filter === 'picked'
+            ? picked.has(m.id)
+            : !assigned.has(m.id))) &&
+      (groupName(db, m.group) + m.name).toLowerCase().includes(query.trim().toLowerCase()),
   )
   const checked = visible.filter((m) => picked.has(m.id)).length
   useEffect(() => {
@@ -1230,6 +1291,7 @@ export function ProjectInvite({
     await run(async () => {
       await command('batch_members', { pid, members: items, ...change })
       configure('')
+      setFilter('all')
       pick([])
       search('')
       toast(
@@ -1240,36 +1302,44 @@ export function ProjectInvite({
     })
   }
   const memberLabel = (id: string) => {
-    const m = db.members.find((x) => x.id === id)
+    const m = byId.get(id)
     return m ? groupName(db, m.group) + ' · ' + m.name : '成员已删除'
   }
   function connection(id: string) {
-    const contacts = info?.peers.filter((p) => p.grant?.member === id) ?? []
-    return contacts.some((p) => p.ip) ? '在线' : contacts.length ? '离线' : '待关联设备'
+    return presence(devices.get(id), info?.online)
   }
-  const refresh = async () => list(await command<InviteRow[]>('invites', { pid }))
+  const sequence = useRef(0)
+  async function refresh() {
+    const current = ++sequence.current
+    try {
+      const result = await command<InviteRow[]>('invites', { pid })
+      if (current === sequence.current) {
+        list(result)
+        fail('')
+      }
+    } catch (e) {
+      if (current === sequence.current) fail(String(e))
+    }
+  }
   useEffect(() => {
     if (!opened) return
-    let done = false
-    const tick = () =>
-      refresh().catch((e) => {
-        if (!done) toast(String(e))
-      })
-    tick()
-    const timer = setInterval(tick, 4500)
+    void refresh()
+    const timer = setInterval(refresh, 4500)
     return () => {
-      done = true
+      sequence.current++
       clearInterval(timer)
     }
   }, [pid, opened])
   async function run(fn: () => Promise<void>) {
     if (busy) return
     working(true)
+    setIssueError('')
     try {
       await fn()
       await refresh()
     } catch (e) {
-      toast(String(e))
+      if (single || showLinks) setIssueError(String(e))
+      else toast(String(e))
     } finally {
       working(false)
     }
@@ -1287,70 +1357,217 @@ export function ProjectInvite({
     })
   }
   if (!native) return null
-  return (
-    <section className="projectInvite">
-      <div className="lanLine">
-        <b>项目成员</b>
-        <small>仅分享这个项目</small>
+  const links = (
+    <div className="linkPanel">
+      <div className="lanLine passRow">
+        <b>多人邀请链接</b>
         <div className="spacer" />
-        {!always && (
-          <button type="button" className="lite" onClick={() => open(!opened)}>
-            <UserRound />
-            {opened ? '收起邀请' : '邀请成员'}
-          </button>
+        {(info?.ips.length ?? 0) > 1 && (
+          <select aria-label="本机局域网地址" value={addr} onChange={(e) => address(e.target.value)}>
+            {info?.ips.map((i) => (
+              <option key={i}>{i}</option>
+            ))}
+          </select>
+        )}
+        <button type="button" className="btn" disabled={!addr || busy} onClick={issue}>
+          <Copy />
+          {info?.online ? '复制分享链接' : '上线并复制分享链接'}
+        </button>
+      </div>
+      <p>
+        {lan.error ||
+          (!addr
+            ? '连接局域网后可以生成链接。'
+            : '链接 24 小时内可供多人使用。移除成员后，旧链接对该成员失效。停用链接不影响已加入成员。')}
+      </p>
+      {link && (
+        <input
+          className="inviteLink"
+          aria-label="项目分享链接"
+          readOnly
+          onFocus={(e) => e.currentTarget.select()}
+          value={link}
+        />
+      )}
+      {extra?.map((r) => (
+        <div key={r.key}>
+          <div className="lanLine passRow">
+            <b>
+              {r.kind === 'member' ? memberLabel(r.member) : r.kind === 'device' ? r.name : '多人链接'}
+            </b>
+            <small>
+              {r.kind === 'member'
+                ? connection(r.member)
+                : r.kind === 'device'
+                  ? (r.member ? memberLabel(r.member) : '未关联成员') + ' · ' + fingerprint(r.device)
+                  : new Date(r.expires * 1000).toLocaleString() + ' 截止'}
+            </small>
+            <div className="spacer" />
+            {r.kind !== 'link' && (
+              <>
+                <small>{rightsLabel(r.rights ?? participant)}</small>
+                <button
+                  className="lite"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => configure(custom === r.key ? '' : r.key)}
+                >
+                  设置权限
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              className="lite"
+              onClick={() =>
+                run(async () => {
+                  await command('revoke', { pid, key: r.key })
+                  if (r.kind === 'link') show('')
+                  toast(r.kind === 'link' ? '已停用链接，已加入成员保留' : '已移除此项授权')
+                })
+              }
+            >
+              {r.kind === 'link' ? '停用链接' : r.kind === 'device' ? '移除设备' : '移除成员'}
+            </button>
+          </div>
+          {custom === r.key && r.kind !== 'link' && (
+            <RightsEditor
+              key={r.member + JSON.stringify(r.rights)}
+              name={r.member ? memberLabel(r.member) : r.name}
+              rights={r.rights ?? participant}
+              busy={busy}
+              cancel={() => configure('')}
+              save={(rights) =>
+                run(async () => {
+                  await command('set_rights', { pid, key: r.key, member: r.member || '', rights })
+                  configure('')
+                  toast('项目权限已更新')
+                })
+              }
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  )
+  return (
+    <section className={always ? 'card batchScope projectScope' : 'projectInvite embeddedInvite'}>
+      <div className={always ? 'batchHeader' : 'lanLine'}>
+        {always ? (
+          <>
+            <h2 title={project?.title}>{project?.title}</h2>
+            <small>
+              {rows ? '已授权 ' + assignedCount + ' / ' + db.members.length + ' 人' : '项目成员'}
+            </small>
+            <button
+              type="button"
+              className="lite"
+              onClick={() => {
+                configure('')
+                toggleLinks(true)
+              }}
+            >
+              <Link2 />
+              邀请与设备{extra?.length ? ' · ' + extra.length : ''}
+            </button>
+          </>
+        ) : (
+          <>
+            <b>项目成员</b>
+            <small>仅分享这个项目</small>
+            <div className="spacer" />
+            <button type="button" className="lite" onClick={() => open(!opened)}>
+              <UserRound />
+              {opened ? '收起邀请' : '邀请成员'}
+            </button>
+          </>
         )}
       </div>
       {opened && (
         <>
-          <div className="lanLine">
-            <label className="memberSelectAll">
+          <div className="batchTools">
+            <label className="batchSearch">
+              <Search />
               <input
-                ref={all}
-                type="checkbox"
-                aria-label="全选筛选结果"
-                disabled={busy || !rows || !visible.length}
-                checked={visible.length > 0 && checked === visible.length}
-                onChange={(e) => toggle(visible, e.target.checked)}
+                aria-label="搜索分组或成员"
+                type="search"
+                placeholder="搜索分组或成员"
+                value={query}
+                onChange={(e) => search(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.preventDefault()
+                }}
               />
-              {query.trim() ? '全选搜索结果' : '全选成员'} · {visible.length}
             </label>
-            <input
-              aria-label="搜索分组或成员"
-              placeholder="搜索分组或成员"
-              value={query}
-              onChange={(e) => search(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.preventDefault()
-              }}
-            />
+            <select aria-label="筛选成员授权" value={filter} onChange={(e) => setFilter(e.target.value)}>
+              <option value="all">全部成员</option>
+              <option value="assigned">已授权</option>
+              <option value="new">未加入</option>
+              <option value="picked">仅看已选</option>
+            </select>
           </div>
-          <div className="inviteRoster">
+          {error && (
+            <p className="batchError" role="alert">
+              {error}{' '}
+              <button type="button" className="link" onClick={refresh}>
+                重试
+              </button>
+            </p>
+          )}
+          <label className="rosterLine rosterHead">
+            <input
+              ref={all}
+              type="checkbox"
+              aria-label="全选筛选结果"
+              disabled={busy || !rows || !visible.length || !!error}
+              checked={!!visible.length && checked === visible.length}
+              onChange={(e) => toggle(visible, e.target.checked)}
+            />
+            <span>全选当前结果（{visible.length}）</span>
+            <span>连接状态</span>
+            <span>当前权限</span>
+            <span>操作</span>
+          </label>
+          <div className="inviteRoster grantRoster">
             {visible.map((m) => {
               const rights = assigned.get(m.id)
-              const label = groupName(db, m.group) + ' · ' + m.name
+              const label = memberLabel(m.id)
+              const grant = grants.get(m.id)
               return (
-                <label key={m.id} className={picked.has(m.id) ? 'picked' : ''} title={label}>
-                  <input
-                    type="checkbox"
-                    aria-label={'选择成员 ' + label}
-                    disabled={!rows || busy}
-                    checked={picked.has(m.id)}
-                    onChange={(e) => toggle([m], e.target.checked)}
-                  />
-                  <span>{label}</span>
-                  <small>{connection(m.id)}</small>
-                  {rights ? (
-                    <strong>{rightsLabel(rights)}</strong>
-                  ) : (
-                    <em>{rows ? '未加入' : '读取中'}</em>
-                  )}
-                </label>
+                <div key={m.id} className={'rosterLine' + (picked.has(m.id) ? ' picked' : '')}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label={'选择成员 ' + label}
+                      disabled={!rows || busy || !!error}
+                      checked={picked.has(m.id)}
+                      onChange={(e) => toggle([m], e.target.checked)}
+                    />
+                    <span className="grantName">
+                      <b>{m.name}</b>
+                      <small>{groupName(db, m.group)}</small>
+                    </span>
+                    <Presence state={connection(m.id)} />
+                    {rights ? (
+                      <RoleLabel rights={rights} />
+                    ) : (
+                      <em>{rows ? '未加入' : error ? '不可用' : '读取中'}</em>
+                    )}
+                  </label>
+                  <button
+                    type="button"
+                    className="link"
+                    disabled={busy || !rows || !!error}
+                    onClick={() => editMember({ member: m.id, grant })}
+                  >
+                    {grant ? '设置权限' : '分配权限'}
+                  </button>
+                </div>
               )
             })}
             {!visible.length && (
-              <p>
-                {db.members.length ? '未找到匹配的成员' : '可先在工作室设置中添加资产组或剪辑组成员。'}
-              </p>
+              <p className="batchEmpty">{db.members.length ? '没有匹配的成员' : '请先添加工作室成员'}</p>
             )}
           </div>
           <div className="batchBar memberActions">
@@ -1362,16 +1579,17 @@ export function ProjectInvite({
               </button>
             )}
             <div className="spacer" />
-            {canAdd && (
+            {canAdd && !always && (
               <button
                 type="button"
                 className="btn"
-                disabled={busy || !rows}
+                disabled={busy || !rows || !!error}
                 onClick={() =>
                   run(async () => {
                     await command('add_members', { pid, members: selected.map((m) => m.id) })
                     toast('已添加 ' + selected.length + ' 位项目成员')
                     pick([])
+                    setFilter('all')
                     search('')
                   })
                 }
@@ -1386,106 +1604,71 @@ export function ProjectInvite({
                 label: groupName(db, m.group) + ' · ' + m.name,
                 before: assigned.get(m.id) ?? null,
               }))}
-              busy={busy || !rows}
+              busy={busy || !rows || !!error}
               name={project ? project.title + ' · ' + projectCode(project.code) : '当前项目'}
               save={saveBatch}
             />
           </div>
-          <p>可勾选离线成员。保存权限时自动加入项目，未关联设备的成员可在「成员列表」中绑定。</p>
-          <div className="lanLine passRow">
-            <b>多人邀请链接</b>
-            <div className="spacer" />
-            {(info?.ips.length ?? 0) > 1 && (
-              <select aria-label="本机局域网地址" value={addr} onChange={(e) => address(e.target.value)}>
-                {info?.ips.map((i) => (
-                  <option key={i}>{i}</option>
-                ))}
-              </select>
-            )}
-            <button type="button" className="btn" disabled={!addr || busy} onClick={issue}>
-              <Copy />
-              {info?.online ? '复制分享链接' : '上线并复制分享链接'}
-            </button>
-          </div>
-          <p>
-            {lan.error ||
-              (!addr
-                ? '连接局域网后可以生成链接。'
-                : '链接 24 小时内可供多人使用。移除成员后，旧链接对该成员失效。停用链接不影响已加入成员。')}
-          </p>
-          {link && (
-            <input
-              className="inviteLink"
-              aria-label="项目分享链接"
-              readOnly
-              onFocus={(e) => e.currentTarget.select()}
-              value={link}
-            />
-          )}
-          {rows?.map((r) => (
-            <div key={r.key}>
-              <div className="lanLine passRow">
-                <b>
-                  {r.kind === 'member'
-                    ? memberLabel(r.member)
-                    : r.kind === 'device'
-                      ? r.name
-                      : '多人链接'}
-                </b>
-                <small>
-                  {r.kind === 'member'
-                    ? connection(r.member)
-                    : r.kind === 'device'
-                      ? (r.member ? memberLabel(r.member) : '未关联成员') + ' · ' + fingerprint(r.device)
-                      : new Date(r.expires * 1000).toLocaleString() + ' 截止'}
-                </small>
-                <div className="spacer" />
-                {r.kind !== 'link' && (
-                  <>
-                    <small>{rightsLabel(r.rights ?? participant)}</small>
-                    <button
-                      className="lite"
-                      type="button"
-                      disabled={busy}
-                      onClick={() => configure(custom === r.key ? '' : r.key)}
-                    >
-                      设置权限
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="lite"
-                  onClick={() =>
-                    run(async () => {
-                      await command('revoke', { pid, key: r.key })
-                      if (r.kind === 'link') show('')
-                      toast(r.kind === 'link' ? '已停用链接，已加入成员保留' : '已移除此项授权')
-                    })
-                  }
-                >
-                  {r.kind === 'link' ? '停用链接' : r.kind === 'device' ? '移除设备' : '移除成员'}
-                </button>
-              </div>
-              {custom === r.key && r.kind !== 'link' && (
-                <RightsEditor
-                  key={r.member + JSON.stringify(r.rights)}
-                  name={r.member ? memberLabel(r.member) : r.name}
-                  rights={r.rights ?? participant}
-                  busy={busy}
-                  cancel={() => configure('')}
-                  save={(rights) =>
-                    run(async () => {
-                      await command('set_rights', { pid, key: r.key, member: r.member || '', rights })
-                      configure('')
-                      toast('项目权限已更新')
-                    })
-                  }
-                />
+
+          {single && (
+            <PermissionDialog
+              title={(single.grant ? '设置权限' : '分配权限') + ' · ' + project?.title}
+              busy={busy}
+              close={closeEditor}
+            >
+              {(issueError || error) && (
+                <p role="alert" className="batchError">
+                  {issueError || error}
+                </p>
               )}
-            </div>
-          ))}
+              {!single.grant && <p>保存后，该成员将加入当前项目。已勾选的其他成员不受影响。</p>}
+              <RightsEditor
+                name={memberLabel(single.member)}
+                rights={single.grant?.rights ?? participant}
+                busy={busy}
+                cancel={closeEditor}
+                save={(rights) =>
+                  run(async () => {
+                    if (single.grant)
+                      await command('set_rights', {
+                        pid,
+                        key: single.grant.key,
+                        member: single.member,
+                        rights,
+                      })
+                    else
+                      await command('batch_members', {
+                        pid,
+                        members: [{ id: single.member, before: null }],
+                        rights,
+                      })
+                    pick(members.filter((id) => id !== single.member))
+                    closeEditor()
+                    toast('项目权限已更新')
+                  })
+                }
+              />
+            </PermissionDialog>
+          )}
+          {always
+            ? showLinks && (
+                <PermissionDialog
+                  title={'邀请与设备 · ' + project?.title}
+                  busy={busy}
+                  close={() => {
+                    closeEditor()
+                    toggleLinks(false)
+                  }}
+                >
+                  {issueError && (
+                    <p role="alert" className="batchError">
+                      {issueError}
+                    </p>
+                  )}
+                  {links}
+                </PermissionDialog>
+              )
+            : links}
         </>
       )}
     </section>
