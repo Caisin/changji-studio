@@ -11,7 +11,7 @@ pub struct Session {
 pub struct App {
     root: PathBuf,
     pub current: RwLock<Session>,
-    sessions: Mutex<HashMap<String, Session>>,
+    pub(crate) sessions: Mutex<HashMap<String, Session>>,
     _lock: File,
 }
 const DEFAULT: &str = "main";

@@ -185,6 +185,7 @@ impl Lan {
         match op {
             "status" => return Ok(self.status()),
             "task_comments"
+            | "task_comment_drop"
             | "task_comment_post"
             | "task_comment_files"
             | "task_comment_download"
@@ -505,7 +506,7 @@ pub async fn network(
     let Some(chosen) = chosen else {
         return Ok(Value::Null);
     };
-    let paths = if op == "chat_drop" {
+    let paths = if matches!(op.as_str(), "chat_drop" | "task_comment_drop") {
         app.state::<ChatDrop>().take(&payload).map_err(msg)?
     } else {
         chosen.iter().map(|f| f.path().to_owned()).collect()

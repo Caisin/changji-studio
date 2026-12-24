@@ -281,3 +281,54 @@
     flex-shrink: 0;
   }
 }
+.discussion {
+  position: relative;
+}
+.discussion[data-dropping][data-can-drop='true']::after {
+  content: '松开即可发送到当前任务讨论';
+  position: absolute;
+  inset: 70px 10px 10px;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: #f2f0fff0;
+  border: 2px dashed #8164e9;
+  border-radius: 14px;
+  color: var(--purple);
+  font-weight: 600;
+  font-size: 16px;
+}
+.talkCompose.talkExpanded {
+  display: flex;
+  flex-direction: column;
+  height: min(54vh, 480px);
+  min-height: 0;
+}
+.talkExpanded textarea {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  background: #f9faff;
+  resize: none;
+  padding: 14px;
+}
+.talkExpanded .talkPicker {
+  bottom: 54px;
+  max-height: min(240px, 33vh);
+}
+.talkTools .talkResize {
+  color: var(--purple);
+}
+.talkTools {
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.talkTools button {
+  white-space: nowrap;
+}
+@media (max-width: 910px) {
+  .talkResize span {
+    display: none;
+  }
+}

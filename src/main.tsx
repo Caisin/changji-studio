@@ -134,6 +134,7 @@ import { MessageCircle } from 'lucide-react'
 import { Directory, Nearby, MemberPicker, available as availableDevices } from './Members'
 import { DiscoverButton } from './Lan'
 import { Discussion } from './Discussion'
+import { ClientStorage } from './ClientStorage'
 import { command, type TaskAlert } from './lanApi'
 import { TASK_ROOM, TaskPopup } from './TaskInbox'
 import { memberPages } from './workspaceAccess'
@@ -335,6 +336,7 @@ function App({
   join: (hostId: string, page: Page, from: Page) => void
   leave: (sample?: boolean) => void
 }) {
+  const [storageOpen, showStorage] = useState(false)
   const memberMode = !!remote
   const [page, setPage] = useState<Page>(initial),
     [shareByMember, showShare] = useState(false),
@@ -666,9 +668,11 @@ function App({
     const routeChatDrag = chatDragRouter()
     const off = native
       ? getCurrentWebview().onDragDropEvent(({ payload: e }) => {
-          if (chatPage.current) {
+          if (
+            document.querySelector('dialog.storageDialog[open]') ||
+            routeChatDrag(e, chatPage.current)
+          ) {
             setDrag(false)
-            routeChatDrag(e)
             return
           }
           if (e.type === 'drop') {
@@ -1860,6 +1864,17 @@ function App({
         <div className="heading">
           <h1>数据管理</h1>
         </div>
+        {native && (
+          <section className="card">
+            {row(
+              HardDrive,
+              '本机存储',
+              '更换客户端数据目录，查看所有本机工作室的空间占用和清理临时文件。',
+              '管理存储',
+              () => showStorage(true),
+            )}
+          </section>
+        )}
         {example && (
           <section className="card">
             {row(
@@ -3382,6 +3397,18 @@ function App({
               )}
             </>
           )}
+          {native && (
+            <button
+              className="diskEntry"
+              title="本机存储"
+              aria-label="本机存储"
+              disabled={busy}
+              onClick={() => showStorage(true)}
+            >
+              <HardDrive />
+              <span>本机存储</span>
+            </button>
+          )}
         </header>
         <div className="scroll" ref={scroll}>
           <div className={collaboration ? 'content teamContent' : 'content'}>
@@ -3535,6 +3562,7 @@ function App({
           </div>
         </div>
       </main>
+      {storageOpen && <ClientStorage close={() => showStorage(false)} />}
       {editor && (!remote || editorScope === scopeKey) && dialog(editor)}
       {native && !example && !editor && (
         <ChatNotice

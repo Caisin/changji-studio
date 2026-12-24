@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState, useLayoutEffect } from 'react'
-import { AtSign, Folder, Paperclip, MessageSquareText, Reply, X, RefreshCw } from 'lucide-react'
+import {
+  AtSign,
+  Folder,
+  Paperclip,
+  MessageSquareText,
+  Reply,
+  X,
+  RefreshCw,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react'
 import { Attachment } from './Attachment'
 import { command, type Entry, type TaskAlert } from './lanApi'
 import { scoped } from './studios'
@@ -61,7 +71,20 @@ export function Discussion({ host, task, pid, alert, toast, refresh }: Props) {
   const [picker, search] = useState<string>()
   const list = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
-  const retry = useRef({ json: '', token: '' })
+  const retry = useRef({ json: '', tokens: [] as string[] })
+  const [expanded, resize] = useState(false)
+  const panel = useRef<HTMLElement>(null)
+  const dropHandler = useRef<(paths: string[]) => void>(() => {})
+  const sending = useRef(false)
+  dropHandler.current = (paths) => {
+    void send('drop', paths)
+  }
+  useEffect(() => {
+    const el = panel.current!
+    const drop = (e: Event) => dropHandler.current((e as CustomEvent<string[]>).detail)
+    el.addEventListener('discussion-drop', drop)
+    return () => el.removeEventListener('discussion-drop', drop)
+  }, [])
   const pending = useRef(alert)
   const request = useRef(0)
   const anchor = useRef('')
@@ -128,8 +151,8 @@ export function Discussion({ host, task, pid, alert, toast, refresh }: Props) {
         ?.scrollIntoView({ block: 'center' })
     scroll.current = ''
   }, [page])
-  async function send(attach = '') {
-    if (busy || !page?.canPost || (!body.trim() && !attach)) return
+  async function send(attach = '', paths?: string[]) {
+    if (sending.current || busy || !page?.canPost || (!body.trim() && !attach)) return
     const data = {
       ...scope,
       text: body,
@@ -137,23 +160,32 @@ export function Discussion({ host, task, pid, alert, toast, refresh }: Props) {
       reply: reply?.id || '',
       attach,
     }
-    const json = JSON.stringify(data)
-    if (retry.current.json !== json) retry.current = { json, token: crypto.randomUUID() }
+    const json = JSON.stringify([data, paths])
+    if (retry.current.json !== json)
+      retry.current = {
+        json,
+        tokens: Array.from({ length: paths?.length ?? 1 }, () => crypto.randomUUID()),
+      }
+    sending.current = true
     work(true)
     search(undefined)
     try {
-      const sent = await command<{ id: string } | null>('task_comment_post', {
-        ...data,
-        token: retry.current.token,
-      })
+      const sent = await command<{ id: string; count?: number; error?: string } | null>(
+        paths ? 'task_comment_drop' : 'task_comment_post',
+        paths
+          ? { ...data, paths, tokens: retry.current.tokens }
+          : { ...data, token: retry.current.tokens[0] },
+      )
       if (!sent) return
-      retry.current.json = ''
+      if (paths) toast(sent.error || '已发送 ' + sent.count + ' 项到任务讨论')
+      retry.current = { json: '', tokens: [] }
       edit(empty)
       if (sessionStorage.getItem(key) === JSON.stringify(draft)) sessionStorage.removeItem(key)
       await load(0, sent.id)
     } catch (e) {
       toast('评论未发送 · ' + String(e))
     } finally {
+      sending.current = false
       work(false)
     }
   }
@@ -171,12 +203,18 @@ export function Discussion({ host, task, pid, alert, toast, refresh }: Props) {
   }
   return (
     <section
+      ref={panel}
+      data-can-drop={!!page?.canPost && !busy}
       className="discussion"
       aria-label="任务讨论"
       onKeyDown={(e) => {
         if (e.key === 'Escape' && picker !== undefined) {
           e.stopPropagation()
           search(undefined)
+          box.current?.focus()
+        } else if (e.key === 'Escape' && expanded && !document.querySelector('dialog[open]')) {
+          e.stopPropagation()
+          resize(false)
           box.current?.focus()
         }
       }}
@@ -283,7 +321,7 @@ export function Discussion({ host, task, pid, alert, toast, refresh }: Props) {
       </div>
       {page &&
         (page.canPost ? (
-          <div className="talkCompose">
+          <div className={'talkCompose' + (expanded ? ' talkExpanded' : '')}>
             {picker !== undefined && (
               <div className="talkPicker">
                 <div>
@@ -339,7 +377,7 @@ export function Discussion({ host, task, pid, alert, toast, refresh }: Props) {
             <textarea
               ref={box}
               aria-label="评论内容"
-              placeholder={reply ? '写下回复…' : '写评论，输入 @ 提及成员'}
+              placeholder={reply ? '写下回复…' : '写评论，输入 @ 提及成员，拖入文件或目录直接发送'}
               maxLength={4000}
               disabled={busy}
               value={body}
@@ -379,6 +417,18 @@ export function Discussion({ host, task, pid, alert, toast, refresh }: Props) {
               <button disabled={busy} title="选择目录并随评论发送" onClick={() => send('folder')}>
                 <Folder />
                 发送目录
+              </button>
+              <button
+                className="talkResize"
+                title={expanded ? '还原输入框' : '放大输入框'}
+                aria-expanded={expanded}
+                onClick={() => {
+                  resize(!expanded)
+                  box.current?.focus()
+                }}
+              >
+                {expanded ? <Minimize2 /> : <Maximize2 />}
+                <span>{expanded ? '还原' : '放大'}</span>
               </button>
               <button
                 className="btn primary"

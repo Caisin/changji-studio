@@ -135,6 +135,51 @@ fn open(path: &Path) -> Result<Dir> {
     Ok(Dir::open_ambient_dir(path, ambient_authority())?)
 }
 impl Lan {
+    // The native drop has already been consumed. Send ordinary comments so
+    // older discussion hosts work too. Local paths never travel on the wire.
+    pub(super) fn drop_comments(
+        &self,
+        host: &str,
+        v: &Value,
+        epoch: usize,
+        chosen: &[PathBuf],
+    ) -> Result<Value> {
+        let tokens = v["tokens"].as_array().context("缺少附件编号")?;
+        ensure!(
+            !chosen.is_empty() && chosen.len() == tokens.len(),
+            "请重新拖放文件或目录"
+        );
+        let mut last = Value::Null;
+        let mut seen = HashSet::new();
+        for token in tokens {
+            ensure!(
+                seen.insert(Uuid::parse_str(token.as_str().context("无效的附件编号")?)?),
+                "附件编号重复"
+            );
+        }
+        for (i, path) in chosen.iter().enumerate() {
+            let mut item = json!({
+                "op":"task_comment_post","task":text(v,"task")?,"pid":text(v,"pid")?,
+                "token":tokens[i],"attach":if path.is_dir(){"folder"}else{"file"},
+                "text":"","mentions":[],"reply":""
+            });
+            if i == 0 {
+                for field in ["text", "mentions", "reply"] {
+                    item[field] = v[field].clone();
+                }
+            }
+            match self.send_comment(host, item, epoch, Some(path)) {
+                Ok(sent) => last = sent["id"].clone(),
+                Err(err) if i == 0 => return Err(err),
+                Err(err) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    return Ok(json!({"id":last,"count":i,
+                        "error":format!("已发送 {i}/{} 项，从「{name}」起未发送。{err:#}",chosen.len())}));
+                }
+            }
+        }
+        Ok(json!({"id":last,"count":chosen.len()}))
+    }
     pub(super) fn send_comment(
         &self,
         host: &str,

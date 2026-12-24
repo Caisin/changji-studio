@@ -60,7 +60,7 @@ pub struct Lan {
     events: Mutex<Vec<String>>,
     progress: Mutex<Value>,
     file_lock: Mutex<()>,
-    outgoing: Mutex<()>,
+    pub(crate) outgoing: Mutex<()>,
 }
 fn short(s: &str) -> Result<String> {
     ensure!(

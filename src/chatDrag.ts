@@ -1,35 +1,49 @@
 import type { DragDropEvent } from '@tauri-apps/api/webview'
 
-// Wry's WKWebView reports points within its frame. Windows reports physical pixels.
+// The task can overlay chat, imports or a writable share. Keep the entire
+// gesture on the same surface, including if its dialog closes mid-drag.
 export function chatDragRouter() {
   let active: HTMLElement | null = null
-  let current: HTMLElement | null = null
-  return (event: DragDropEvent) => {
-    const thread = document.querySelector<HTMLElement>('.thread[data-chat]')
-    if (event.type === 'enter') active = thread
-    if (event.type === 'leave' || event.type === 'drop' || current !== thread) {
-      current?.removeAttribute('data-dropping')
-      current = null
+  let claimed = false
+  return (event: DragDropEvent, chatPage: boolean) => {
+    const discussion = document.querySelector<HTMLElement>('.discussion')
+    const thread =
+      discussion ?? (chatPage ? document.querySelector<HTMLElement>('.thread[data-chat]') : null)
+    if (event.type === 'enter') {
+      active?.removeAttribute('data-dropping')
+      claimed = false
+      active = thread
     }
-    if (event.type === 'leave') {
-      active = null
-      return
-    }
+    if (!discussion && !chatPage && !claimed) return false
+    claimed = true
     const origin = active
-    if (event.type === 'drop') active = null
-    if (!thread || origin !== thread) return
+    if (event.type === 'leave' || event.type === 'drop' || thread !== origin) {
+      origin?.removeAttribute('data-dropping')
+      active = null
+    }
+    if (event.type === 'leave' || event.type === 'drop') claimed = false
+    if (event.type === 'leave' || !thread || thread !== origin) return true
+
+    // WKWebView reports points, Windows reports physical pixels.
     const scale = /Mac/i.test(navigator.platform) ? 1 : window.devicePixelRatio || 1
     const over = document.elementFromPoint(event.position.x / scale, event.position.y / scale)
-    const area = over?.closest('.compose, .messages, .replyDraft')
+    const area = over?.closest(
+      discussion ? '.talkCompose, .talkList' : '.compose, .messages, .replyDraft',
+    )
     const valid =
-      area && thread.contains(area) && !document.querySelector('[role="dialog"],.shade,.mdCover')
+      area &&
+      thread.contains(area) &&
+      !document.querySelector('dialog[open],.mdCover') &&
+      (discussion
+        ? thread.dataset.canDrop === 'true' && !over?.closest('.talkPicker')
+        : !document.querySelector('[role="dialog"],.shade'))
     if (event.type === 'drop') {
       if (valid && event.paths.length)
-        thread.dispatchEvent(new CustomEvent('chat-drop', { detail: event.paths }))
-      return
-    }
-    current = thread
-    if (valid) thread.setAttribute('data-dropping', 'true')
+        thread.dispatchEvent(
+          new CustomEvent(discussion ? 'discussion-drop' : 'chat-drop', { detail: event.paths }),
+        )
+    } else if (valid) thread.setAttribute('data-dropping', 'true')
     else thread.removeAttribute('data-dropping')
+    return true
   }
 }

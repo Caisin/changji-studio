@@ -2128,3 +2128,89 @@ fn task_discussion_mentions_replies_media_and_revocation() -> Result<()> {
         .is_err());
     Ok(())
 }
+
+#[test]
+fn discussion_drop_mixed_batch_preserves_host_copy() -> Result<()> {
+    let (home, mut store, mut db, _) = crate::tests::fixture()?;
+    db["projects"][0]["dir"] = json!("d0");
+    db["projects"][0]["stage"] = json!("active");
+    db["members"] = json!([{"id":"m1","group":"a0","name":"林夕"}]);
+    db["tasks"] = json!([{"id":"t1","assignee":"m1","pid":"p1","group":"a0","day":"2026-01-01","done":false,"notes":""}]);
+    store.commit(db, None, None)?;
+    let host = node(home.path())?;
+    let dir = tempfile::tempdir()?;
+    let client = node(dir.path())?;
+    host.config.lock().unwrap().online = true;
+    client.config.lock().unwrap().online = true;
+    host.config.lock().unwrap().save(Contact {
+        id: client.key.id.clone(),
+        alias: "设备".into(),
+        member: "m1".into(),
+        access: 0,
+        inbox: false,
+    })?;
+    host.invite_action("add_members", &json!({"pid":"p1","members":["m1"]}))?;
+    chat_route(&client, &host)?;
+    let original=host.action("task_comment_post",json!({"id":"","pid":"p1","task":"t1","token":Uuid::new_v4().to_string(),"text":"发一下素材","mentions":[]}),vec![])?;
+    let source = tempfile::tempdir()?;
+    let doc = source.path().join("场次.txt");
+    let folder = source.path().join("参考");
+    fs::create_dir_all(folder.join("图/空目录"))?;
+    fs::write(folder.join("图/说明.md"), "说明")?;
+    fs::write(&doc, "初版")?;
+    let paths = vec![doc.clone(), folder.clone()];
+    let guard = client::ChatDrop::default();
+    let event = tauri::DragDropEvent::Drop {
+        paths: paths.clone(),
+        position: tauri::PhysicalPosition::new(30., 50.),
+    };
+    let mut payload = json!({"pid":"p1","task":"t1","id":host.key.id,"paths":paths,
+        "tokens":[Uuid::new_v4().to_string(),Uuid::new_v4().to_string()],
+        "text":"已核对","mentions":[""],"reply":original["id"]});
+    assert!(client
+        .action("task_comment_drop", payload.clone(), vec![])
+        .is_err());
+    guard.record(&event);
+    assert!(guard.take(&json!({"paths":[doc]})).is_err());
+    let send = |v: &Value| -> Result<Value> {
+        guard.record(&event);
+        let chosen = guard.take(v)?;
+        assert!(guard.take(v).is_err());
+        client.action("task_comment_drop", v.clone(), chosen)
+    };
+    let result = send(&payload)?;
+    assert_eq!(result["count"], 2);
+    assert_eq!(send(&payload)?, result);
+    assert_eq!(fs::read_to_string(&doc)?, "初版");
+    fs::write(&doc, "修改后")?;
+    fs::remove_dir_all(folder)?;
+    payload["tokens"] = json!([Uuid::new_v4().to_string(), Uuid::new_v4().to_string()]);
+    let partial = send(&payload)?;
+    assert_eq!(partial["count"], 1);
+    assert!(partial["error"].as_str().unwrap().contains("参考"));
+    client.config.lock().unwrap().online = false;
+    let page = host.action(
+        "task_comments",
+        json!({"id":"","pid":"p1","task":"t1"}),
+        vec![],
+    )?;
+    assert_eq!(page["count"], 4);
+    assert!(!page.to_string().contains(source.path().to_str().unwrap()));
+    let row = &page["items"][1];
+    assert_eq!(row["quote"]["id"], original["id"]);
+    assert_eq!(row["mentions"][0]["name"], "管理员");
+    assert_eq!(row["text"], "已核对");
+    let second = &page["items"][2];
+    assert_eq!(second["id"], result["id"]);
+    assert_eq!(second["text"], "");
+    assert_eq!(second["mentions"], json!([]));
+    let root = home.path().join("任务讨论");
+    assert_eq!(
+        fs::read_to_string(root.join(text(row, "id")?).join("场次.txt"))?,
+        "初版"
+    );
+    let copy = root.join(text(second, "id")?).join("参考/图");
+    assert!(copy.join("空目录").is_dir());
+    assert_eq!(fs::read_to_string(copy.join("说明.md"))?, "说明");
+    Ok(())
+}

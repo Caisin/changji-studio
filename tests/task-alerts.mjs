@@ -150,10 +150,63 @@ try {
         file,
       },
     ]
+    const locationInfo = { root: '/示例/场记统筹', note: '' }
+    window.storageCalls = []
+    const sampleDest = '/工作盘/场记数据-演示'
+    let cleared = false
+    window.callbacks = {}
+    window.drops = []
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback: (cb) => cb,
-      invoke: async (cmd, { op, payload } = {}) => {
+      invoke: async (cmd, { op, payload, event, handler } = {}) => {
+        if (cmd === 'plugin:event|listen') {
+          window.callbacks[event] = handler
+          return 1
+        }
+        if (op === 'drop' || op === 'chat_drop') throw Error('误发到其他页面')
+        if (cmd === 'client_data') {
+          window.storageCalls.push(op)
+          if (op === 'info') return { ...locationInfo }
+          if (op === 'stats') {
+            const groups = {
+              剧本文件: { files: 24, bytes: 31457280 },
+              数据库与配置: { files: 7, bytes: 3145728 },
+              聊天附件与群副本: { files: 32, bytes: 128000000 },
+              任务附件: { files: 13, bytes: 53482900 },
+              备份与恢复: { files: 8, bytes: 14480000 },
+              局域网文件: { files: 7, bytes: 62000000 },
+              预览缓存: { files: 12, bytes: 31000000 },
+              剪贴板临时文件: { files: 4, bytes: 12000000 },
+            }
+            return {
+              ticket: 'scan-' + payload,
+              total: { files: 107, bytes: Object.values(groups).reduce((n, g) => n + g.bytes, 0) },
+              eligible: cleared
+                ? { files: 0, bytes: 0 }
+                : payload === 7
+                  ? { files: 9, bytes: 21000000 }
+                  : payload === 0
+                    ? { files: 16, bytes: 43000000 }
+                    : { files: 1, bytes: 480000 },
+              groups,
+            }
+          }
+          if (op === 'clean' && payload === 'scan-0') {
+            cleared = true
+            return { removed: { files: 16, bytes: 43000000 }, skipped: 0 }
+          }
+          if (op === 'choose') return sampleDest
+          if (op === 'schedule' && payload === sampleDest) {
+            locationInfo.pending = payload
+            return { ...locationInfo }
+          }
+          if (op === 'cancel') {
+            delete locationInfo.pending
+            return { ...locationInfo }
+          }
+          throw Error('未知存储操作 ' + op)
+        }
         if (cmd === 'studios') return { active: 'main', rows: [{ id: 'main', name: '我的工作室' }] }
         if (cmd === 'workspace') {
           if (op === 'save') Object.assign(db, payload)
@@ -172,6 +225,21 @@ try {
               me: payload.id ? 'm1' : '',
               canPost: !window.readOnly,
             })
+          case 'task_comment_drop': {
+            window.drops.push(payload)
+            if (window.failDrop) throw Error('连接中断')
+            for (const f of [file, folder])
+              comments.push({
+                id: 'c' + (comments.length + 1),
+                name: '方舟',
+                author: 'm1',
+                time: Date.now(),
+                mentions: [],
+                file: f,
+                text: '',
+              })
+            return { id: comments.at(-1).id, count: 2 }
+          }
           case 'task_comment_post': {
             window.post = payload
             const id = 'c' + (comments.length + 1)
@@ -238,6 +306,33 @@ try {
     .getByText(/新任务/)
     .waitFor()
   await p.getByTitle('收起任务提醒').click()
+  await click('本机存储')
+  const storage = p.getByRole('dialog', { name: '本机存储' })
+  await storage.getByText(/可清理 9 个文件/).waitFor()
+  await p.screenshot({ path: '.evidence/client-storage.png' })
+  await storage.getByLabel('临时文件范围').selectOption('30')
+  await storage.getByText(/可清理 1 个文件/).waitFor()
+  await storage.getByLabel('临时文件范围').selectOption('0')
+  await storage.getByText(/可清理 16 个文件/).waitFor()
+  await click('清理临时文件')
+  await storage.getByText(/将永久删除/).waitFor()
+  await p.keyboard.press('Escape')
+  assert.equal(await p.evaluate(() => window.storageCalls.includes('clean')), false)
+  await click('清理临时文件')
+  await click('确认清理')
+  await storage.getByText(/已清理 16 个文件/).waitFor()
+  assert.ok(await storage.getByText('清理临时文件', { exact: true }).isDisabled())
+  await click('更换目录')
+  await storage.getByText('取消', { exact: true }).click()
+  assert.equal(await p.evaluate(() => window.storageCalls.includes('schedule')), false)
+  await click('更换目录')
+  await click('下次启动时迁移')
+  await storage.getByText(/已安排迁移至/).waitFor()
+  await click('取消迁移')
+  await storage.getByText('更换目录').waitFor()
+  await storage.getByTitle('关闭存储管理').click()
+  await storage.waitFor({ state: 'hidden' })
+  console.log('本机存储统计、清理范围、二次确认、安排和取消迁移通过')
   await p.locator('.nav').filter({ hasText: '消息' }).click()
   await p.locator('.taskRoom').click()
   await p.locator('.taskAlert').first().waitFor()
@@ -259,6 +354,11 @@ try {
   await click('验收通过')
   await dialog.waitFor({ state: 'hidden' })
   await p.setViewportSize({ width: 1000, height: 680 })
+  await click('本机存储')
+  await storage.getByText('数据库与配置').waitFor()
+  assert.ok(await storage.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  await p.keyboard.press('Escape')
+  await storage.waitFor({ state: 'hidden' })
   await p.locator('.taskAlert[data-kind=returned]').click()
   await dialog.getByRole('button', { name: '重新提交' }).waitFor()
   await dialog.getByText(/请补充侧面视图/).waitFor()
@@ -306,6 +406,18 @@ try {
   )
   await p.locator('.taskAlert[data-kind=mention]').click()
   const talk = p.locator('.discussion')
+  const drag = async (selector, steps = ['enter', 'over', 'drop']) =>
+    p
+      .locator(selector)
+      .first()
+      .evaluate((el, steps) => {
+        const r = el.getBoundingClientRect()
+        const payload = {
+          paths: ['/sample/场次核对表.xlsx', '/sample/第三集分镜参考'],
+          position: { x: r.left + 12, y: r.top + 10 },
+        }
+        for (const step of steps) window.callbacks['tauri://drag-' + step]({ payload })
+      }, steps)
   await talk
     .locator('article[data-focus=true]')
     .getByText(/按昨晚的分镜调整/)
@@ -315,6 +427,7 @@ try {
   await talk.getByTitle('打开 第三集分镜参考').click()
   const folder = p.locator('dialog.folderDialog')
   await folder.getByText('场次核对表.xlsx').waitFor()
+  await drag('.talkCompose')
   await folder.getByText('下载当前目录').click()
   await p.waitForFunction(() => window.download?.comment === 'c2' && window.download.folder === true)
   await p.keyboard.press('Escape')
@@ -327,6 +440,16 @@ try {
   await talk.getByLabel('搜索可提及成员').fill('管')
   await talk.getByRole('button', { name: '管理员', exact: true }).click()
   await body.fill('请确认新场次')
+  const height = async () => (await body.boundingBox()).height
+  const initial = await height()
+  await talk.getByTitle('放大输入框').click()
+  assert.ok((await height()) > initial * 2)
+  await p.screenshot({ path: '.evidence/discussion-expanded.png' })
+  await p.keyboard.press('Escape')
+  assert.equal(await height(), initial)
+  assert.equal(await body.inputValue(), '请确认新场次')
+  await talk.getByTitle('取消回复').waitFor()
+  await talk.getByTitle('移除 管理员').waitFor()
   await click('发送回复')
   await talk
     .locator('article[data-focus=true]')
@@ -341,12 +464,40 @@ try {
   await p.waitForFunction(() => window.post.attach === 'file')
   await click('发送目录')
   await p.waitForFunction(() => window.post.attach === 'folder')
+  await p.setViewportSize({ width: 1000, height: 680 })
+  await drag('.withDiscussion .modal')
+  await drag('.talkCompose', ['enter', 'leave', 'drop'])
+  assert.equal(await p.evaluate(() => window.drops.length), 0)
+  await body.fill('最新文件')
+  await talk.getByTitle('放大输入框').click()
+  await drag('.talkCompose textarea', ['enter', 'over'])
+  await talk.locator('xpath=self::*[@data-dropping]').waitFor()
+  await p.screenshot({ path: '.evidence/discussion-drop.png' })
+  await p.evaluate(() => (window.failDrop = true))
+  await drag('.talkCompose textarea', ['drop'])
+  await p.locator('.toast').filter({ hasText: '连接中断' }).waitFor()
+  assert.equal(await body.inputValue(), '最新文件')
+  await p.evaluate(() => (window.failDrop = false))
+  await drag('.talkList')
+  await p.waitForFunction(
+    () => window.drops.length === 2 && document.querySelector('.talkCompose textarea').value === '',
+  )
+  const drops = await p.evaluate(() => window.drops)
+  assert.deepEqual(drops[0], drops[1])
+  assert.deepEqual(drops[0].paths, ['/sample/场次核对表.xlsx', '/sample/第三集分镜参考'])
+  assert.equal(drops[0].task, 't1')
+  assert.equal(drops[0].id, 'a'.repeat(64))
+  assert.equal(new Set(drops[0].tokens).size, 2)
+  await talk.getByTitle('还原输入框').click()
   await p.evaluate(() => {
     window.readOnly = true
   })
   await talk.getByTitle('刷新讨论').click()
   await talk.getByText(/只读权限/).waitFor()
   assert.equal(await body.count(), 0)
+  await drag('.talkList')
+  assert.equal(await p.evaluate(() => window.drops.length), 2)
+  console.log('任务评论混合拖放、失败重试、放大还原及草稿引用保留通过')
   await p.keyboard.press('Escape')
   await p.evaluate(() =>
     window.cards.unshift({

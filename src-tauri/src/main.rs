@@ -14,6 +14,7 @@ use std::{
 use tauri::Manager;
 use uuid::Uuid;
 
+mod client_data;
 mod lan;
 mod recovery;
 mod storage;
@@ -575,7 +576,27 @@ fn main() {
             if lock.try_lock().is_err() {
                 return Err("场记统筹已在运行".into());
             }
-            app.manage(App::open(home, lock)?);
+            let data = match client_data::Location::start(home) {
+                Ok(data) => data,
+                Err(err) => {
+                    rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Error)
+                        .set_title("无法加载场记数据目录")
+                        .set_description(format!(
+                            "{err:#}\n请接好原数据盘并检查目录权限，再重新启动。"
+                        ))
+                        .show();
+                    return Err(err.into());
+                }
+            };
+            app.manage(App::open(data.root.clone(), lock)?);
+            if let Some(note) = &data.notice {
+                rfd::MessageDialog::new()
+                    .set_title("场记统筹 · 数据目录")
+                    .set_description(note)
+                    .show();
+            }
+            app.manage(Mutex::new(data));
             lan::setup(app)?;
             Ok(())
         })
@@ -594,7 +615,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             workspace,
             lan::client::network,
-            studios::studios
+            studios::studios,
+            client_data::client_data
         ])
         .run(tauri::generate_context!())
         .expect("场记统筹启动失败");

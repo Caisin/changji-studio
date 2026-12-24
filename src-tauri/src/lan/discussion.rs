@@ -163,6 +163,7 @@ impl Lan {
             }
             "task_comments" => self.discussion_page(None, &v, epoch),
             "task_comment_files" => self.list_comment(None, &v, epoch),
+            "task_comment_drop" => self.drop_comments(&host, &v, epoch, chosen),
             "task_comment_post" => self.send_comment(&host, v, epoch, chosen.first()),
             "task_comment_download" | "task_comment_preview" => self.download_comment(
                 &host,

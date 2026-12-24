@@ -1,0 +1,142 @@
+.storageDialog {
+  width: min(620px, 93vw);
+  max-height: 90vh;
+  color: var(--ink);
+  background: #fff;
+  border: none;
+  border-radius: 16px;
+  padding: 0;
+  box-shadow: 0 20px 60px #20173b32;
+  overflow: auto;
+}
+.storageDialog::backdrop {
+  background: #181b3254;
+  backdrop-filter: blur(3px);
+}
+.diskHeading,
+.diskLine,
+.diskActions,
+.diskGrid > div,
+.diskBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.diskHeading {
+  padding: 15px 23px;
+  border-bottom: 1px solid var(--line);
+}
+.diskHeading > svg,
+.diskLine strong {
+  color: var(--purple);
+}
+.diskHeading small,
+.diskCaption,
+.diskGrid span {
+  color: #72798e;
+  font-size: 12px;
+}
+.diskHeading .icon,
+.diskLine b,
+.diskGrid span {
+  margin-left: auto;
+}
+.diskLine b {
+  margin: 0 auto 0 0;
+}
+.diskBody {
+  padding: 20px 24px 24px;
+}
+.diskPath,
+.diskNote,
+.diskConfirm,
+.diskError {
+  padding: 10px 13px;
+  margin-top: 10px;
+  border-radius: 9px;
+  background: #f6f7fb;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.diskPath {
+  color: #52596e;
+}
+.diskNote {
+  background: #f0edff;
+  color: #5741bf;
+}
+.diskNote button {
+  margin-left: 8px;
+}
+.diskError {
+  color: #b54040;
+  background: #fff1ef;
+}
+.diskUsage {
+  border-top: 1px solid var(--line);
+  margin: 19px 0 8px;
+  padding-top: 16px;
+}
+.diskUsage strong {
+  font-size: 18px;
+  margin-right: 9px;
+}
+.diskBar {
+  gap: 0;
+  background: #f2f3f8;
+  height: 11px;
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 13px 0 15px;
+}
+.diskBar i {
+  height: 100%;
+}
+.diskGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 27px;
+  font-size: 13px;
+}
+.diskGrid i {
+  height: 9px;
+  width: 9px;
+  border-radius: 3px;
+}
+.diskGrid span {
+  font-variant-numeric: tabular-nums;
+}
+.diskConfirm {
+  padding: 18px;
+  margin-top: 16px;
+}
+.diskConfirm .diskPath {
+  background: white;
+}
+.diskConfirm p {
+  margin-top: 9px;
+  color: #535970;
+}
+.diskActions {
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+.storageDialog .link {
+  font-size: 13px;
+}
+.storageDialog button svg {
+  width: 16px;
+  height: 16px;
+}
+.diskEntry {
+  color: #5a6175;
+  font-size: 13px;
+  white-space: nowrap;
+  gap: 5px;
+}
+@media (max-width: 1170px) {
+  .diskEntry span {
+    display: none;
+  }
+}
