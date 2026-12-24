@@ -839,7 +839,7 @@ export function ChatFiles({ status, toast }: { status: Status; toast: Toast }) {
           刷新文件
         </button>
       </div>
-      <p>群文件可从本机或已下载的在线群成员获取。私聊文件需要分享者在线。</p>
+      <p>群文件下载后可供群成员取用，预览和复制仅用作临时缓存。私聊文件需要分享者在线。</p>
       <div className={'conversationFiles ' + (tiles ? 'tiles' : '')}>
         {filtered.map((m) => (
           <div key={m.id}>

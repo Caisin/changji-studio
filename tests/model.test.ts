@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   identify,
+  isEnglish,
+  linkEnglish,
   projectCode,
   empty,
   rename,
@@ -24,6 +26,7 @@ test('文件命名、别名、跨年、误判与元数据', () => {
   assert.deepEqual(r, {
     code: 'AIGC1234',
     title: '回声',
+    english: false,
     dir: 'd0',
     date: '2025-12-25',
     episodes: 60,
@@ -104,4 +107,32 @@ test('海外、国内与普通编号保留前导零，同区合并、跨区隔�
       ['海外AIGC001', 2],
     ],
   )
+})
+test('海外英文版按完整编号合并、原稿优先，支持无编号关联和历史稿件纠正', () => {
+  const d = empty()
+  rename(d, 'd0', '林澈')
+  importFiles(d, [
+    file('海外AIGC-018_EN《Echo》林澈12.31.docx', 'en'),
+    file('海外AIGC018《回声》2026.02.03全32集.docx', 'cn'),
+    file('国内AIGC018《回声》.docx', 'dom'),
+  ])
+  assert.equal(d.projects.length, 2)
+  const p = d.projects[1]
+  assert.equal(p.code, '海外AIGC018')
+  assert.equal(p.title, '回声')
+  assert.equal(p.episodes, 32)
+  assert.equal(p.stage, 'pool')
+  assert.equal(p.start, '2026-02-03')
+  importFiles(d, [file('海外AIGC018英文版林澈2026.08.08.docx', 'en2')])
+  assert.equal(p.start, '2026-02-03')
+  assert.equal(p.files.filter(isEnglish).length, 2)
+  assert.equal(identify('Ben《EN》.docx', d).english, false)
+  assert.equal(identify('海外AIGC018_English_Echo.docx', d).title, 'Echo')
+  assert.equal(isEnglish({ ...p.files[0], english: false }), false)
+  assert.equal(isEnglish({ ...p.files[0], english: undefined }), true)
+  const extra = file('Echo v3.pdf', 'extra')
+  assert.equal(linkEnglish(d, p, [extra]).filter(isEnglish).length, 3)
+  assert.throws(() => linkEnglish(d, p, [extra, extra]))
+  assert.throws(() => linkEnglish(d, p, [file('国内AIGC018英文稿.docx', 'wrong')]))
+  assert.throws(() => linkEnglish(d, p, [p.files[0]]))
 })

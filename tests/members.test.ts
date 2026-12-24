@@ -74,6 +74,14 @@ test('Excel 重读核对日期、字面文本、人员和任务统计，隐藏�
   const { db, p, a } = fixture()
   p.title = '=1+1'
   p.code = '0001'
+  p.files.push({
+    name: 'Echo v2.docx',
+    hash: 'h2',
+    id: 'id2',
+    english: true,
+    date: '',
+    translation: false,
+  })
   p.hidden = true
   p.stage = 'done'
   p.film = '2026-01-02'
@@ -89,6 +97,7 @@ test('Excel 重读核对日期、字面文本、人员和任务统计，隐藏�
     ['项目清单', '任务明细', '成员分工', '周交片'],
   )
   assert.equal(projects.getCell('A2').value, '0001')
+  assert.equal(projects.getCell('P2').value, '【英文版】Echo v2.docx')
   assert.equal(projects.getCell('B2').value, '=1+1')
   assert.ok(projects.getCell('N2').value instanceof Date)
   assert.equal(tasks.getCell('E2').value, '小林（原成员）')

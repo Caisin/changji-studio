@@ -1,5 +1,5 @@
-// One selected file or directory per comment. A host owns an immutable copy
-// under a generated ID. The wire contains relative path components only.
+// Only the sender stores a snapshot on post. The host authorizes reads,
+// and may keep a copy of a specific subtree after an explicit download.
 use super::*;
 use cap_std::{ambient_authority, fs::Dir};
 pub(crate) const ROOT: &str = "任务讨论";
@@ -134,9 +134,38 @@ fn materialize(
 fn open(path: &Path) -> Result<Dir> {
     Ok(Dir::open_ambient_dir(path, ambient_authority())?)
 }
+fn binding(host: &str, v: &Value) -> Result<String> {
+    let scope = json!([host, text(v, "pid")?, text(v, "task")?]);
+    Ok(format!("{:x}", Sha256::digest(scope.to_string())))
+}
+fn uuid(v: &Value, key: &str) -> Result<String> {
+    Ok(Uuid::parse_str(text(v, key)?)?.to_string())
+}
+fn components(v: &Value, listing: bool) -> Result<Vec<String>> {
+    let mut path: Vec<String> = serde_json::from_value(v["path"].clone())?;
+    if !listing {
+        path.push(text(v, "name")?.to_owned())
+    }
+    ensure!(!path.is_empty() && path.len() <= 60, "附件路径无效");
+    for name in &path {
+        files::name(name)?;
+    }
+    Ok(path)
+}
+fn parent_path(path: &[String], listing: bool) -> &[String] {
+    &path[..path.len() - usize::from(!listing)]
+}
+enum Route {
+    Local(Dir),
+    Redirect(Value),
+}
+enum Fetch {
+    Local(Dir),
+    Network(Box<Channel>, Value),
+    Partial(Value),
+}
 impl Lan {
-    // The native drop has already been consumed. Send ordinary comments so
-    // older discussion hosts work too. Local paths never travel on the wire.
+    // The native drop has already been consumed. Never send local paths.
     pub(super) fn drop_comments(
         &self,
         host: &str,
@@ -190,7 +219,7 @@ impl Lan {
         v["parts"] = Value::Null;
         if !matches!(v["attach"].as_str(), Some("file" | "folder")) {
             return if host.is_empty() {
-                self.receive_comment(None, &v, epoch, None, None)
+                self.receive_comment(None, &v, epoch, None)
             } else {
                 Ok(self.remote(host, v)?.1)
             };
@@ -210,33 +239,74 @@ impl Lan {
             parts[0].size.is_none() == (v["attach"] == "folder"),
             "附件类型不匹配"
         );
-        v["parts"] = serde_json::to_value(&parts)?;
         if host.is_empty() {
-            return self.receive_comment(None, &v, epoch, None, Some(&parent));
+            v["parts"] = serde_json::to_value(&parts)?;
+            return self.receive_comment(None, &v, epoch, Some(&parent));
         }
-        let (mut ch, ack) = self.remote(host, v)?;
+        // A distinct operation prevents fallback to an upload on older hosts.
+        let offer = Uuid::new_v4().to_string();
+        v["op"] = json!("task_comment_share");
+        v["offer"] = json!(offer);
+        v["file"] = check(&parts)?;
+        v["commit"] = json!(false);
+        let ack = self
+            .remote(host, v.clone())
+            .context("请确认主机在线且已升级至支持按需下载的版本")?
+            .1;
         if ack["duplicate"] == true {
             return Ok(ack);
         }
-        ensure!(ack["ready"] == true, "对方无法接收附件");
-        stream(&parent, &parts, &mut ch, || {
-            ensure!(self.epoch.load(SeqCst) == epoch, "传输中断");
+        ensure!(ack["ready"] == true, "主机不支持按需下载");
+        files::base(&self.home, ROOT)?;
+        let root = self.home.join(ROOT);
+        let tmp = tempfile::tempdir_in(&root)?;
+        let stage = tmp.path().join(binding(host, &v)?);
+        fs::create_dir(&stage)?;
+        materialize(&open(&stage)?, &parts, None, Some(&parent), || {
+            ensure!(self.epoch.load(SeqCst) == epoch, "已离线");
             Ok(())
         })?;
-        ch.recv()
+        let dest = root.join(offer);
+        fs::rename(tmp.path(), &dest)?;
+        if let Err(err) = local_media::register(&self.home, &dest, None) {
+            let _ = fs::remove_dir_all(&dest);
+            return Err(err);
+        }
+        v["commit"] = json!(true);
+        // If the final acknowledgement is lost the host may already have the card.
+        let ack = self.remote(host, v)?.1;
+        if ack["duplicate"] == true {
+            let _ = fs::remove_dir_all(&dest);
+        }
+        Ok(ack)
+    }
+    pub(super) fn share_comment(&self, peer: &str, v: &Value, epoch: usize) -> Result<Value> {
+        let f = &v["file"];
+        let name = files::name(text(f, "name")?)?;
+        let size = f["size"].as_u64().context("附件大小无效")?;
+        ensure!(size <= MAX && f["folder"].is_boolean(), "附件信息无效");
+        let file = json!({"name":name,"folder":f["folder"],"size":size,"sender":peer,"offer":uuid(v,"offer")?,"time":chrono::Utc::now().timestamp()});
+        self.post(
+            Some(peer),
+            v,
+            epoch,
+            v["commit"] == true,
+            &Uuid::new_v4().to_string(),
+            &file,
+        )
     }
     pub(super) fn receive_comment(
         &self,
         peer: Option<&str>,
         v: &Value,
         epoch: usize,
-        mut ch: Option<&mut Channel>,
         local: Option<&Dir>,
     ) -> Result<Value> {
         let id = Uuid::new_v4().to_string();
         if v["parts"].is_null() {
             return self.post(peer, v, epoch, true, &id, &Value::Null);
         }
+        ensure!(peer.is_none(), "请先升级客户端，任务附件不再自动上传");
         let parts: Vec<Part> = serde_json::from_value(v["parts"].clone())?;
         let file = check(&parts)?;
         let ready = self.post(peer, v, epoch, false, &id, &file)?;
@@ -246,13 +316,7 @@ impl Lan {
         files::base(&self.home, ROOT)?;
         let root = self.home.join(ROOT);
         let temp = tempfile::tempdir_in(&root)?;
-        if let Some(wire) = ch.as_deref_mut() {
-            wire.send(ready)?;
-        }
-        materialize(&open(temp.path())?, &parts, ch, local, || {
-            ensure!(peer.is_none() || self.epoch.load(SeqCst) == epoch, "已离线");
-            Ok(())
-        })?;
+        materialize(&open(temp.path())?, &parts, None, local, || Ok(()))?;
         let dest = root.join(&id);
         fs::rename(temp.path(), &dest)?;
         // Check membership/permission again after the transfer.
@@ -263,49 +327,204 @@ impl Lan {
         }
         result
     }
-    fn comment_dir(
-        &self,
-        peer: Option<&str>,
-        v: &Value,
-        epoch: usize,
-        listing: bool,
-    ) -> Result<Dir> {
-        let id = Uuid::parse_str(text(v, "comment")?)?.to_string();
+    fn route(&self, peer: Option<&str>, v: &Value, epoch: usize, listing: bool) -> Result<Route> {
+        let id = uuid(v, "comment")?;
         let file = self.discussion(peer, v, epoch, |tx, _| Ok(one(tx, v, &id)?["file"].clone()))?;
-        let root = text(&file, "name")?;
-        let path: Vec<String> = serde_json::from_value(v["path"].clone())?;
+        let path = components(v, listing)?;
         ensure!(
-            path.first().map_or_else(
-                || !listing && v["name"] == root,
-                |n| n == root && file["folder"] == true
-            ),
+            path[0] == text(&file, "name")?
+                && ((!listing && path.len() == 1) || file["folder"] == true),
             "附件路径不属于本条评论"
         );
-        let dir = files::walk(files::base(&self.home, ROOT)?, &[id])?;
-        files::walk(dir, &path)
+        if file["sender"].is_null() {
+            let root = files::walk(files::base(&self.home, ROOT)?, &[id])?;
+            return Ok(Route::Local(files::walk(
+                root,
+                parent_path(&path, listing),
+            )?));
+        }
+        let mut rows = BTreeMap::new();
+        for kept in file["kept"].as_array().into_iter().flatten() {
+            let prefix: Vec<String> = serde_json::from_value(kept["path"].clone())?;
+            ensure!(
+                prefix.last().is_some_and(|n| kept["name"] == *n),
+                "保留路径无效"
+            );
+            if path.starts_with(&prefix) {
+                let root = files::walk(files::base(&self.home, ROOT)?, &[uuid(kept, "id")?])?;
+                return Ok(Route::Local(files::walk(
+                    root,
+                    parent_path(&path[prefix.len() - 1..], listing),
+                )?));
+            }
+            if listing && prefix.starts_with(&path) {
+                let name = &prefix[path.len()];
+                let dir = prefix.len() > path.len() + 1;
+                rows.insert(name.clone(),json!({"name":name,"folder":dir||kept["folder"]==true,"size":if dir{0}else{kept["size"].as_u64().unwrap_or(0)},"time":kept["time"]}));
+            }
+        }
+        Ok(Route::Redirect(
+            json!({"sender":file["sender"],"offer":file["offer"],"partial":rows.into_values().collect::<Vec<_>>()}),
+        ))
     }
-    pub(super) fn list_comment(
+    fn keep_media(
         &self,
-        peer: Option<&str>,
         v: &Value,
         epoch: usize,
-    ) -> Result<Value> {
-        files::list(&self.comment_dir(peer, v, epoch, true)?)
+        mut meta: Value,
+        temp: tempfile::TempDir,
+    ) -> Result<()> {
+        let path = components(v, false)?;
+        let id = uuid(v, "comment")?;
+        let key = if path.len() == 1 {
+            id.clone()
+        } else {
+            Uuid::new_v4().to_string()
+        };
+        let dest = self.home.join(ROOT).join(&key);
+        meta["path"] = json!(path);
+        meta["id"] = json!(key);
+        fs::rename(temp.path(), &dest)?;
+        let result = local_media::register(&self.home, &dest, None).and_then(|_| {
+            self.discussion(None, v, epoch, |tx, _| {
+                let mut item = one(tx, v, &id)?;
+                let file = &mut item["file"];
+                ensure!(
+                    file["sender"].is_string() && file["name"] == path[0],
+                    "附件已变更"
+                );
+                if path.len() == 1 {
+                    ensure!(
+                        file["size"] == meta["size"] && file["folder"] == meta["folder"],
+                        "附件信息不一致"
+                    );
+                }
+                if file["kept"].is_null() {
+                    file["kept"] = json!([])
+                }
+                let list = file["kept"].as_array_mut().context("副本信息异常")?;
+                let mut removed = vec![];
+                list.retain(|prev| {
+                    if prev["path"]
+                        .as_array()
+                        .is_some_and(|p| p.starts_with(meta["path"].as_array().unwrap()))
+                    {
+                        if let Ok(old) = uuid(prev, "id") {
+                            removed.push(old)
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                });
+                list.push(meta);
+                tx.execute(
+                    "UPDATE task_comments SET data=? WHERE id=?",
+                    params![item.to_string(), id],
+                )?;
+                Ok(removed)
+            })
+        });
+        match result {
+            Ok(old) => {
+                for key in old {
+                    let _ = fs::remove_dir_all(self.home.join(ROOT).join(key));
+                }
+                Ok(())
+            }
+            Err(e) => {
+                let _ = fs::remove_dir_all(dest);
+                Err(e)
+            }
+        }
     }
-    pub(super) fn send_comment_files(
+    // The sender asks the authenticated workspace for a fresh authorization
+    // for this exact device, task and offer. A forwarded card is insufficient.
+    pub(super) fn check_viewer(&self, sender: &str, v: &Value, epoch: usize) -> Result<Value> {
+        self.discussion(Some(text(v, "requester")?), v, epoch, |tx, _| {
+            let file = &one(tx, v, &uuid(v, "comment")?)?["file"];
+            ensure!(
+                file["sender"] == sender && file["offer"] == uuid(v, "offer")?,
+                "附件不匹配"
+            );
+            Ok(json!({"allowed":true}))
+        })
+    }
+    fn source_dir(&self, host: &str, v: &Value, listing: bool) -> Result<Dir> {
+        let base = files::walk(
+            files::base(&self.home, ROOT)?,
+            &[uuid(v, "offer")?, binding(host, v)?],
+        )?;
+        files::walk(base, parent_path(&components(v, listing)?, listing))
+    }
+    pub(super) fn serve_media(
         &self,
         peer: &str,
         v: &Value,
         ch: &mut Channel,
         epoch: usize,
     ) -> Result<()> {
-        let dir = self.comment_dir(Some(peer), v, epoch, false)?;
+        let op = text(v, "op")?;
+        let listing = matches!(op, "task_comment_files" | "task_source_list");
+        let dir = if op.starts_with("task_source_") {
+            let host = text(v, "host")?;
+            let dir = self.source_dir(host, v, listing)?;
+            if host != peer {
+                let request = json!({"op":"task_source_check","pid":text(v,"pid")?,"task":text(v,"task")?,"comment":uuid(v,"comment")?,"offer":uuid(v,"offer")?,"requester":peer});
+                ensure!(
+                    self.remote(host, request)?.1["allowed"] == true,
+                    "没有附件访问权限"
+                );
+            }
+            dir
+        } else {
+            match self.route(Some(peer), v, epoch, listing)? {
+                Route::Local(dir) => dir,
+                Route::Redirect(card) => return ch.send(card),
+            }
+        };
+        if listing {
+            return ch.send(files::list(&dir)?);
+        }
         let parts = tree(&dir, text(v, "name")?)?;
         ch.send(json!({"parts":parts}))?;
         stream(&dir, &parts, ch, || {
             ensure!(self.epoch.load(SeqCst) == epoch, "传输中断");
             Ok(())
         })
+    }
+    fn fetch_media(&self, host: &str, v: &Value, epoch: usize, listing: bool) -> Result<Fetch> {
+        let card = if host.is_empty() {
+            match self.route(None, v, epoch, listing)? {
+                Route::Local(dir) => return Ok(Fetch::Local(dir)),
+                Route::Redirect(card) => card,
+            }
+        } else {
+            let (wire, reply) = self.remote(host, v.clone())?;
+            if reply["sender"].is_null() {
+                return Ok(Fetch::Network(Box::new(wire), reply));
+            }
+            reply
+        };
+        let host = if host.is_empty() { &self.key.id } else { host };
+        let sender = text(&card, "sender")?;
+        let req = json!({"op":if listing{"task_source_list"}else{"task_source_get"},"host":host,"offer":uuid(&card,"offer")?,"pid":text(v,"pid")?,"task":text(v,"task")?,"comment":uuid(v,"comment")?,"name":v["name"],"path":v["path"]});
+        if sender == self.key.id {
+            return Ok(Fetch::Local(self.source_dir(host, &req, listing)?));
+        }
+        match self.remote(sender, req) {
+            Ok((wire, reply)) => Ok(Fetch::Network(Box::new(wire), reply)),
+            Err(_) if listing && card["partial"].as_array().is_some_and(|a| !a.is_empty()) => Ok(
+                Fetch::Partial(json!({"rows":card["partial"],"source":"主机已下载部分"})),
+            ),
+            Err(e) => Err(e.context("无法直连分享者，主机尚未下载此项，请确认双方在线及附件权限")),
+        }
+    }
+    pub(super) fn list_comment(&self, host: &str, v: &Value, epoch: usize) -> Result<Value> {
+        match self.fetch_media(host, v, epoch, true)? {
+            Fetch::Local(dir) => files::list(&dir),
+            Fetch::Network(_, rows) | Fetch::Partial(rows) => Ok(rows),
+        }
     }
     pub(super) fn download_comment(
         &self,
@@ -339,17 +558,16 @@ impl Lan {
         );
         let caption = v["caption"].take();
         v["op"] = json!("task_comment_get");
-        let (parts, ch, local) = if host.is_empty() {
-            let dir = self.comment_dir(None, &v, epoch, false)?;
-            (tree(&dir, &name)?, None, Some(dir))
-        } else {
-            let (wire, reply) = self.remote(host, v.clone())?;
-            (
+        let (parts, ch, local) = match self.fetch_media(host, &v, epoch, false)? {
+            Fetch::Local(dir) => (tree(&dir, &name)?, None, Some(dir)),
+            Fetch::Network(wire, reply) => (
                 serde_json::from_value(reply["parts"].clone())?,
                 Some(wire),
                 None,
-            )
+            ),
+            Fetch::Partial(_) => bail!("分享者离线，无法下载完整目录"),
         };
+        let keep = host.is_empty() && !preview && ch.is_some();
         let file = check(&parts)?;
         ensure!(
             file["name"] == name && file["folder"] == v["folder"],
@@ -358,13 +576,28 @@ impl Lan {
         let tmp = tempfile::tempdir_in(&root)?;
         let staging = open(tmp.path())?;
         let mut channel = ch;
-        materialize(&staging, &parts, channel.as_mut(), local.as_ref(), || {
-            ensure!(
-                host.is_empty() || self.epoch.load(SeqCst) == epoch,
-                "传输中断"
-            );
-            Ok(())
-        })?;
+        materialize(
+            &staging,
+            &parts,
+            channel.as_deref_mut(),
+            local.as_ref(),
+            || {
+                ensure!(
+                    local.is_some() || self.epoch.load(SeqCst) == epoch,
+                    "传输中断"
+                );
+                Ok(())
+            },
+        )?;
+        // Stage an independent managed copy. Never relay the user's editable export.
+        let pending = if keep {
+            files::base(&self.home, ROOT)?;
+            let temp = tempfile::tempdir_in(self.home.join(ROOT))?;
+            materialize(&open(temp.path())?, &parts, None, Some(&staging), || Ok(()))?;
+            Some(temp)
+        } else {
+            None
+        };
         if file["folder"] == true {
             folder.create_dir(&name)?;
             let out = folder.open_dir(&name)?;
@@ -375,6 +608,10 @@ impl Lan {
             }
         } else {
             staging.hard_link(&name, &folder, &name)?;
+        }
+        if let Some(temp) = pending {
+            self.keep_media(&v, epoch, file, temp)
+                .context("已下载，主机保留副本失败")?;
         }
         if preview {
             drop(staging);
@@ -401,20 +638,31 @@ pub(crate) fn backup_paths(home: &Path, db: &Value) -> Result<Vec<(PathBuf, bool
             if file.is_null() {
                 continue;
             }
-            let id = Uuid::parse_str(text(item, "id")?)?.to_string();
-            let base = Path::new(ROOT).join(id);
-            let dir = open(&crate::resolve(home, &base)?)?;
-            let parts = tree(&dir, text(file, "name")?)?;
-            let found = check(&parts)?;
-            ensure!(
-                found["folder"] == file["folder"] && found["size"] == file["size"],
-                "评论附件与记录不符"
-            );
-            for p in parts {
-                entries.push((
-                    base.join(p.path.iter().collect::<PathBuf>()),
-                    p.size.is_none(),
-                ));
+            let owned = if file["sender"].is_null() {
+                vec![(uuid(item, "id")?, file)]
+            } else {
+                file["kept"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|f| Ok((uuid(f, "id")?, f)))
+                    .collect::<Result<Vec<_>>>()?
+            };
+            for (id, file) in owned {
+                let base = Path::new(ROOT).join(id);
+                let dir = open(&crate::resolve(home, &base)?)?;
+                let parts = tree(&dir, text(file, "name")?)?;
+                let found = check(&parts)?;
+                ensure!(
+                    found["folder"] == file["folder"] && found["size"] == file["size"],
+                    "评论附件与记录不符"
+                );
+                for p in parts {
+                    entries.push((
+                        base.join(p.path.iter().collect::<PathBuf>()),
+                        p.size.is_none(),
+                    ));
+                }
             }
         }
     }

@@ -149,6 +149,9 @@ try {
             ],
           }
         if (['workspace', 'network'].includes(cmd) && studio !== 'main') throw Error('工作室标识缺失')
+        if (cmd === 'workspace' && op === 'pick')
+          return { files: [{ id: 'en-file', name: 'English Final.docx', hash: 'en-test' }], skipped: 0 }
+        if (cmd === 'workspace' && op === 'open') window.openedFile = payload
         if (cmd === 'workspace' && op === 'xlsx') {
           window.sharedWorkbook = payload
           return true
@@ -1072,6 +1075,23 @@ try {
   await p.locator('.nav').filter({ hasText: '消息' }).click()
   await p.getByLabel('输入消息').waitFor()
   assert.equal(await p.getByLabel('输入消息').innerText(), '下次继续')
+  await p.locator('.nav').filter({ hasText: '剧本池' }).click()
+  await p.getByText('我的本机项目', { exact: true }).first().click()
+  await click('＋ 关联英文版')
+  await click('取消关联')
+  await click('＋ 关联英文版')
+  await p.getByText('English Final.docx · 待保存').waitFor()
+  await click('保存')
+  await p.locator('.enBadge').filter({ hasText: '英文版 1' }).first().click()
+  assert.equal(await p.getByLabel('English Final.docx 稿件类型').inputValue(), 'en')
+  await p.locator('.scriptVersions .file').click()
+  await p.waitForFunction(() => window.openedFile === 'en-file')
+  await p.locator('.scriptVersions').screenshot({ path: '.evidence/english-versions.png' })
+  await p.getByLabel('English Final.docx 稿件类型').selectOption('original')
+  await click('保存')
+  await p.getByText('我的本机项目', { exact: true }).first().waitFor()
+  assert.equal(await p.locator('.enBadge').count(), 0)
+  console.log('英文版手动关联、取消、保存、打开与稿件类型纠正通过')
   console.log('权限页发现并添加离线设备、名单私聊、群聊、文件和目录分享、直接打开与下载通过')
   assert.deepEqual(errors, [])
   console.log(

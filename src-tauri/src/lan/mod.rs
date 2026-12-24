@@ -38,6 +38,8 @@ struct Seen {
 pub struct Lan {
     #[cfg(test)]
     test_port: AtomicUsize,
+    #[cfg(test)]
+    test_routes: Mutex<HashMap<String, u16>>,
     pub(crate) hub: Arc<Hub>,
     home: PathBuf,
     studio: String,
@@ -120,6 +122,8 @@ impl Lan {
             hub: hub.clone(),
             #[cfg(test)]
             test_port: AtomicUsize::new(PORT as usize),
+            #[cfg(test)]
+            test_routes: Mutex::default(),
             key: Identity::load(&home)?,
             access: Mutex::new(invite::Access::open(&home)?),
             chat: Mutex::new(chat::open(&home)?),
@@ -295,7 +299,14 @@ impl Lan {
         }
         if matches!(
             op,
-            "task_comments" | "task_comment_post" | "task_comment_files" | "task_comment_get"
+            "task_comments"
+                | "task_comment_post"
+                | "task_comment_files"
+                | "task_comment_get"
+                | "task_comment_share"
+                | "task_source_check"
+                | "task_source_list"
+                | "task_source_get"
         ) {
             return self.serve_discussion(ch, &req, epoch);
         }

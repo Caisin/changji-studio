@@ -123,7 +123,7 @@ import {
   splitTask,
   type Change,
 } from './model'
-import { identify, projectCode } from './model'
+import { identify, projectCode, isEnglish, linkEnglish } from './model'
 import type { Preview } from './interchange'
 import './style.css'
 import { StudioMenu, MyStatus } from './StudioMenu'
@@ -580,13 +580,17 @@ function App({
           continue
         }
         if (!i.code) warnings.push(file.name + ' 缺少编号')
-        if (!i.date) warnings.push(file.name + ' 无有效日期，新项目暂用今天')
+        if (!i.date && !i.english) warnings.push(file.name + ' 无有效日期，新项目暂用今天')
         if (!old && titles.has(i.title)) warnings.push(i.title + ' 与其他项目同名，将单独新增')
         if (old && old.title !== i.title)
           warnings.push(file.name + ' 编号与《' + old.title + '》相同，将合并')
-        if (old && i.date && i.date !== old.start)
+        if (old && !i.english && i.date && i.date !== old.start)
           warnings.push(file.name + ' 文件日期与现有起算日不同，手动锁定优先，其次按翻译稿日期')
-        lines.push([i.code, i.title, i.date, old ? '合并' : '新增'].filter(Boolean).join(' · '))
+        lines.push(
+          [i.code, i.title, i.english ? '英文版' : '', i.date, old ? '合并' : '新增']
+            .filter(Boolean)
+            .join(' · '),
+        )
         titles.add(i.title)
         if (i.code && !old) codes.set(i.code, { ...blank(), ...i, start: i.date })
       }
@@ -988,14 +992,19 @@ function App({
                   <div className="titleCell">
                     <Poster n={p.art} />
                     <div>
-                      <strong>{p.title}</strong>
+                      <strong>
+                        {p.title}
+                        {p.files.some(isEnglish) && (
+                          <span className="enBadge">英文版 {p.files.filter(isEnglish).length}</span>
+                        )}
+                      </strong>
                       {p.files.some((f) => missing.includes(f.id)) ? (
                         <small className="red">文件丢失</small>
                       ) : compact ? (
                         <small>{p.code || '未编号'}</small>
                       ) : (
                         <small>
-                          {p.files.some((f) => f.translation)
+                          {p.files.some((f) => !isEnglish(f) && f.translation)
                             ? '含翻译本'
                             : tasks(p)
                                 .filter((t) => t.group !== 's')
@@ -2893,6 +2902,18 @@ function App({
       )
     }
     const currentTasks = tasks(p)
+    const pendingFiles = p.files.filter(
+      (f) =>
+        !db.seen.includes(f.hash) && !db.projects.some((x) => x.files.some((old) => old.id === f.id)),
+    )
+    const attachEnglish = () =>
+      run(async () => {
+        const batch = await io<Batch | null>('pick')
+        if (!batch) return
+        if (!batch.files.length) throw Error('请选择支持的剧本文件')
+        patch({ files: linkEnglish(db, p, batch.files) })
+        if (batch.skipped) toast('已跳过 ' + batch.skipped + ' 个不支持的文件')
+      })
     const save = (dest?: Stage) => {
       const next = structuredClone(p)
       next.title = next.title.trim()
@@ -2926,6 +2947,13 @@ function App({
                 ? '该编号在剧本回收站中，请先恢复或更换编号'
                 : '编号已被使用，请换一个编号',
             )
+          if (!remote)
+            for (const f of pendingFiles) {
+              const code = identify(f.name, b).code
+              if (code && next.code && code !== next.code) throw Error(f.name + ' 编号与当前项目不一致')
+              if (b.seen.includes(f.hash)) throw Error(f.name + ' 已关联')
+              b.seen.push(f.hash)
+            }
           if (e.isNew) {
             next.original = next.start
             b.projects.unshift(next)
@@ -2996,7 +3024,7 @@ function App({
             {'　'}
             {p.locked
               ? '手动指定日期'
-              : p.files.some((f) => f.translation && f.date)
+              : p.files.some((f) => !isEnglish(f) && f.translation && f.date)
                 ? '翻译本日期优先'
                 : '按接本日期起算'}
             {mayDeliver && p.hidden && (
@@ -3126,22 +3154,93 @@ function App({
               ))}
           </div>
         )}
-        {!remote &&
-          p.files.map((f) => (
-            <button
-              type="button"
-              key={f.id}
-              className="file"
-              onClick={() =>
-                run(async () => {
-                  await io('open', f.id)
-                })
-              }
-            >
-              <FileText />
-              {f.name} {missing.includes(f.id) ? ' · 文件丢失' : '↗'}
-            </button>
-          ))}
+        {!remote && !example && (
+          <section className="scriptVersions">
+            <div className="row">
+              <strong>关联剧本 · {p.files.length} 份</strong>
+              {mayEdit && !pendingFiles.length && (
+                <button type="button" className="btn" onClick={attachEnglish}>
+                  ＋ 关联英文版
+                </button>
+              )}
+            </div>
+            <small>
+              {pendingFiles.length
+                ? '保存后即可打开新关联的英文版。'
+                : '相同编号的英文版自动归入本项目，也可手动选择多份文件。'}
+            </small>
+            {[false, true].map((en) => {
+              const files = p.files.filter((f) => isEnglish(f) === en)
+              return (
+                files.length > 0 && (
+                  <div key={String(en)}>
+                    <b>
+                      {en ? '英文版' : '原稿及翻译稿'} · {files.length}
+                    </b>
+                    {files.map((f) => {
+                      const pending = pendingFiles.includes(f),
+                        lost = missing.includes(f.id)
+                      return (
+                        <div className="versionRow" key={f.id}>
+                          <button
+                            type="button"
+                            className="file"
+                            disabled={pending || lost}
+                            onClick={() =>
+                              run(async () => {
+                                await io('open', f.id)
+                              })
+                            }
+                          >
+                            <FileText />
+                            <span>
+                              {f.name} {lost ? ' · 文件丢失' : pending ? ' · 待保存' : '↗'}
+                              {f.date && <small>{f.date}</small>}
+                            </span>
+                          </button>
+                          {pending ? (
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() =>
+                                patch({ files: p.files.filter((other) => other.id !== f.id) })
+                              }
+                            >
+                              取消关联
+                            </button>
+                          ) : (
+                            <select
+                              aria-label={f.name + ' 稿件类型'}
+                              disabled={!mayEdit}
+                              value={en ? 'en' : f.translation ? 'translation' : 'original'}
+                              onChange={(ev) =>
+                                patch({
+                                  files: p.files.map((other) =>
+                                    other.id === f.id
+                                      ? {
+                                          ...f,
+                                          english: ev.target.value === 'en',
+                                          translation: ev.target.value === 'translation',
+                                        }
+                                      : other,
+                                  ),
+                                })
+                              }
+                            >
+                              <option value="original">原稿</option>
+                              <option value="translation">翻译稿</option>
+                              <option value="en">英文版</option>
+                            </select>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              )
+            })}
+          </section>
+        )}
         {!e.isNew && (
           <div className="row actions">
             {mayDeliver && p.stage === 'active' ? (

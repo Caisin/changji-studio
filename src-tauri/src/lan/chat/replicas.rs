@@ -21,6 +21,13 @@ struct Attachment<'a> {
     epoch: usize,
     preferred: String,
     source: String,
+    // Only explicit downloads have a queue. Preview, clipboard and browsing never publish.
+    pending: Option<Vec<Pending>>,
+}
+struct Pending {
+    path: Vec<String>,
+    seal: Seal,
+    listing: Option<Value>,
 }
 struct Replica {
     seal: Seal,
@@ -72,6 +79,7 @@ impl Lan {
             epoch,
             preferred: String::new(),
             source: String::new(),
+            pending: None,
         })
     }
 
@@ -151,6 +159,7 @@ impl Lan {
         root: &Path,
         folder: bool,
         epoch: usize,
+        retain: bool,
     ) -> Result<Value> {
         let mut a = self.attachment(path, folder, &self.key.id, epoch)?;
         ensure!(
@@ -165,14 +174,25 @@ impl Lan {
         );
         // No partially downloaded tree is visible under the requested name.
         let staging = tempfile::tempdir_in(root)?;
+        if retain && !a.room.title.is_empty() {
+            a.pending = Some(vec![]);
+            // Retain signed parent listings for navigation to a downloaded child.
+            for depth in 3..path.len() {
+                let _ = a.list(&path[..depth]);
+            }
+        }
         a.save(path, staging.path(), folder)?;
         a.check_epoch()?;
         let staged = staging.path().join(name);
         if folder {
             ensure!(target.symlink_metadata().is_err(), "已有同名目录，未覆盖");
-            fs::rename(staged, target)?;
+            fs::rename(staged, &target)?;
         } else {
-            fs::hard_link(staged, target).context("无法保存，请检查是否重名")?;
+            fs::hard_link(staged, &target).context("无法保存，请检查是否重名")?;
+        }
+        if let Some(items) = a.pending.take() {
+            a.publish(items, path, &target)
+                .context("文件已下载，未能完整保留群文件副本")?;
         }
         Ok(json!(a.source))
     }
@@ -351,8 +371,12 @@ impl Attachment<'_> {
             };
             Ok((v, seal))
         })?;
-        if let Some(proof) = seal {
-            self.remember(path, &proof, Some(&v), None)?;
+        if let (Some(proof), Some(queue)) = (seal, &mut self.pending) {
+            queue.push(Pending {
+                path: path.to_vec(),
+                seal: proof,
+                listing: Some(v.clone()),
+            });
         }
         Ok(v)
     }
@@ -407,22 +431,52 @@ impl Attachment<'_> {
             }
             checked
         })?;
-        if let Some(seal) = proof {
-            // Independent copy, never a hard link to the editable export.
+        if let (Some(seal), Some(queue)) = (proof, &mut self.pending) {
+            queue.push(Pending {
+                path: path.to_vec(),
+                seal,
+                listing: None,
+            });
+        }
+        Ok(())
+    }
+    fn publish(&self, items: Vec<Pending>, base: &[String], target: &Path) -> Result<()> {
+        for item in items {
+            self.check_epoch()?;
+            let Pending {
+                path,
+                seal,
+                listing,
+            } = item;
+            if let Some(list) = listing {
+                self.remember(&path, &seal, Some(&list), None)?;
+                continue;
+            }
+            let rel = path
+                .strip_prefix(base)
+                .context("附件路径不一致")?
+                .iter()
+                .collect::<PathBuf>();
+            let src = if rel.as_os_str().is_empty() {
+                target.to_path_buf()
+            } else {
+                resolve(target, &rel)?
+            };
+            ensure!(!target.is_symlink() && !src.is_symlink(), "文件已变化");
             let cache = files::base(&self.net.home, CACHE)?;
             let blob = Uuid::new_v4().to_string();
-            let stored = (|| -> Result<()> {
-                dir.copy(name, &cache, &blob)?;
-                local_media::register(
-                    &self.net.home,
-                    &self.net.home.join(CACHE).join(&blob),
-                    None,
-                )?;
-                self.remember(path, &seal, None, Some(&blob))
+            let dest = self.net.home.join(CACHE).join(&blob);
+            let result = (|| -> Result<()> {
+                transfer(&src, &dest)?;
+                let mut hash = Sha256::new();
+                io::copy(&mut File::open(&dest)?, &mut hash)?;
+                self.verify(&path, false, hash.finalize().into(), &seal)?;
+                local_media::register(&self.net.home, &dest, None)?;
+                self.remember(&path, &seal, None, Some(&blob))
             })();
-            if let Err(e) = stored {
+            if let Err(e) = result {
                 let _ = cache.remove_file(blob);
-                return Err(e.context("无法保留群文件副本，请检查可用空间"));
+                return Err(e);
             }
         }
         Ok(())

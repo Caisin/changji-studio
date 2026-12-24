@@ -1627,6 +1627,30 @@ fn chat_group_files_relay_after_restart_and_nested_download() -> Result<()> {
         n.action("download", payload.clone(), vec![dir.into()])
     };
     let out = tempfile::tempdir()?;
+    let preview = tempfile::tempdir()?;
+    b.action("list", list.clone(), vec![])?;
+    let route = vec![
+        ".chat".to_owned(),
+        file_id.as_str().unwrap().to_string(),
+        "封面.png".to_owned(),
+    ];
+    b.attachment_save(
+        &a.key.id,
+        &route,
+        preview.path(),
+        false,
+        b.epoch.load(SeqCst),
+        false,
+    )?;
+    assert_eq!(fs::read(preview.path().join("封面.png"))?, bytes);
+    assert_eq!(
+        b.chat
+            .lock()
+            .unwrap()
+            .query_row("SELECT count(*) FROM replicas", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
+    assert!(!dirs[1].path().join("群文件副本").exists());
     save(&b, &get_folder, out.path())?;
     save(&b, &get_file, out.path())?;
     // User modifications must not propagate.
@@ -2035,6 +2059,14 @@ fn task_discussion_mentions_replies_media_and_revocation() -> Result<()> {
     get["folder"] = json!(true);
     download(get.clone())?;
     assert!(out.path().join("素材/一/空目录").is_dir());
+    let mut local_get = get.clone();
+    local_get["id"] = json!("");
+    let saved = tempfile::tempdir()?;
+    host.action(
+        "task_comment_download",
+        local_get,
+        vec![saved.path().to_owned()],
+    )?;
     reply["token"] = json!(Uuid::new_v4().to_string());
     reply["reply"] = json!("");
     reply["attach"] = json!("file");
@@ -2139,7 +2171,7 @@ fn task_discussion_mentions_replies_media_and_revocation() -> Result<()> {
 }
 
 #[test]
-fn discussion_drop_mixed_batch_preserves_host_copy() -> Result<()> {
+fn discussion_drop_stays_on_sender_until_host_download() -> Result<()> {
     let (home, mut store, mut db, _) = crate::tests::fixture()?;
     db["projects"][0]["dir"] = json!("d0");
     db["projects"][0]["stage"] = json!("active");
@@ -2214,13 +2246,100 @@ fn discussion_drop_mixed_batch_preserves_host_copy() -> Result<()> {
     assert_eq!(second["text"], "");
     assert_eq!(second["mentions"], json!([]));
     let root = home.path().join("任务讨论");
+    let backup = tempfile::tempdir()?;
+    crate::write_snapshot(&store.load()?, backup.path(), Some(home.path()))?;
+    assert!(!backup
+        .path()
+        .join("任务讨论")
+        .join(text(row, "id")?)
+        .exists());
+    let get = json!({"id":"","pid":"p1","task":"t1","comment":row["id"],"path":[],"name":"场次.txt","folder":false});
+    let save = |n: &Arc<Lan>, v: &Value| -> Result<String> {
+        let dir = tempfile::tempdir()?;
+        n.action(
+            "task_comment_download",
+            v.clone(),
+            vec![dir.path().to_owned()],
+        )?;
+        Ok(fs::read_to_string(dir.path().join(text(v, "name")?))?)
+    };
+    chat_route(&host, &client)?;
+    assert!(save(&host, &get).is_err());
+    client.config.lock().unwrap().online = true;
+    let viewer_home = tempfile::tempdir()?;
+    let viewer = node(viewer_home.path())?;
+    viewer.config.lock().unwrap().online = true;
+    host.config.lock().unwrap().save(Contact {
+        id: viewer.key.id.clone(),
+        alias: "第二台".into(),
+        member: "m1".into(),
+        access: 0,
+        inbox: false,
+    })?;
+    chat_route(&viewer, &host)?;
+    viewer
+        .test_routes
+        .lock()
+        .unwrap()
+        .insert(host.key.id.clone(), viewer.test_port.load(SeqCst) as u16);
+    chat_route(&viewer, &client)?;
+    let mut remote = get.clone();
+    remote["id"] = json!(host.key.id);
+    assert_eq!(save(&viewer, &remote)?, "初版");
+    let mut direct = remote.clone();
+    direct["op"] = json!("task_source_get");
+    direct["host"] = json!(host.key.id);
+    direct["offer"] = row["file"]["offer"].clone();
+    direct["task"] = json!("other");
+    assert!(viewer.remote(&client.key.id, direct.clone()).is_err());
+    direct["task"] = json!("t1");
+    let grant = host
+        .config
+        .lock()
+        .unwrap()
+        .contacts
+        .remove(&viewer.key.id)
+        .unwrap();
+    assert!(viewer.remote(&client.key.id, direct).is_err());
+    host.config
+        .lock()
+        .unwrap()
+        .contacts
+        .insert(viewer.key.id.clone(), grant);
+    let part = json!({"id":"","pid":"p1","task":"t1","comment":second["id"],"path":["参考","图"],"name":"说明.md","folder":false});
     assert_eq!(
-        fs::read_to_string(root.join(text(row, "id")?).join("场次.txt"))?,
-        "初版"
+        host.action("task_comment_files", part.clone(), vec![])?["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
     );
-    let copy = root.join(text(second, "id")?).join("参考/图");
-    assert!(copy.join("空目录").is_dir());
-    assert_eq!(fs::read_to_string(copy.join("说明.md"))?, "说明");
+    assert!(!root.join(text(row, "id")?).exists());
+    client.config.lock().unwrap().online = false;
+    assert!(save(&viewer, &remote).is_err());
+    client.config.lock().unwrap().online = true;
+    assert_eq!(save(&host, &get)?, "初版");
+    assert_eq!(save(&host, &part)?, "说明");
+    client.config.lock().unwrap().online = false;
+    assert_eq!(save(&viewer, &remote)?, "初版");
+    assert_eq!(save(&host, &part)?, "说明");
+    assert_eq!(
+        host.action("task_comment_files", part.clone(), vec![])?["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut unkept = get.clone();
+    unkept["comment"] = page["items"][3]["id"].clone();
+    assert!(save(&host, &unkept).is_err());
+    let backup = tempfile::tempdir()?;
+    crate::write_snapshot(&store.load()?, backup.path(), Some(home.path()))?;
+    let restored = tempfile::tempdir()?;
+    let copy = node(restored.path())?;
+    copy.store.lock().unwrap().restore_checked(backup.path())?;
+    assert_eq!(save(&copy, &part)?, "说明");
+    assert_eq!(save(&copy, &get)?, "初版");
     Ok(())
 }
 

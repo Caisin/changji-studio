@@ -141,9 +141,12 @@ impl Lan {
         let peer = ch.peer.clone();
         let reply = match text(v, "op")? {
             "task_comments" => self.discussion_page(Some(&peer), v, epoch)?,
-            "task_comment_post" => self.receive_comment(Some(&peer), v, epoch, Some(ch), None)?,
-            "task_comment_files" => self.list_comment(Some(&peer), v, epoch)?,
-            "task_comment_get" => return self.send_comment_files(&peer, v, ch, epoch),
+            "task_comment_post" => self.receive_comment(Some(&peer), v, epoch, None)?,
+            "task_comment_share" => self.share_comment(&peer, v, epoch)?,
+            "task_source_check" => self.check_viewer(&peer, v, epoch)?,
+            "task_comment_files" | "task_comment_get" | "task_source_list" | "task_source_get" => {
+                return self.serve_media(&peer, v, ch, epoch)
+            }
             _ => bail!("未知讨论请求"),
         };
         ch.send(reply)
@@ -158,11 +161,9 @@ impl Lan {
         let host = text(&v, "id")?.to_owned();
         v["op"] = json!(op);
         match op {
-            "task_comments" | "task_comment_files" if !host.is_empty() => {
-                Ok(self.remote(&host, v)?.1)
-            }
+            "task_comments" if !host.is_empty() => Ok(self.remote(&host, v)?.1),
             "task_comments" => self.discussion_page(None, &v, epoch),
-            "task_comment_files" => self.list_comment(None, &v, epoch),
+            "task_comment_files" => self.list_comment(&host, &v, epoch),
             "task_comment_drop" => self.drop_comments(&host, &v, epoch, chosen),
             "task_comment_post" => self.send_comment(&host, v, epoch, chosen.first()),
             "task_comment_download" | "task_comment_preview" => self.download_comment(

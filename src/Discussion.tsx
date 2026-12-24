@@ -25,7 +25,7 @@ type Item = {
   time: number
   mentions: Person[]
   quote?: Quote
-  file?: Entry
+  file?: Entry & { sender?: string; kept?: { path: string[] }[] }
 }
 type Page = {
   me: string
@@ -302,12 +302,23 @@ export function Discussion({ caption, host, task, pid, alert, toast, refresh }: 
                     {item.text}
                   </p>
                   {item.file && (
-                    <Attachment
-                      discussion={{ pid, task, caption }}
-                      m={{ id: item.id, from: host, file: item.file }}
-                      own={false}
-                      toast={toast}
-                    />
+                    <>
+                      <Attachment
+                        discussion={{ pid, task, caption }}
+                        m={{ id: item.id, from: host, file: item.file }}
+                        own={false}
+                        toast={toast}
+                      />
+                      <small className="attachmentOrigin">
+                        {!item.file.sender || item.file.kept?.some((k) => k.path.length === 1)
+                          ? '主机已保留'
+                          : item.file.kept?.length
+                            ? '主机已下载部分内容，其余需分享者在线'
+                            : host
+                              ? '分享者在线时可获取，主机尚未下载'
+                              : '来自分享者设备，下载后主机才会保留'}
+                      </small>
+                    </>
                   )}
                 </div>
               </article>

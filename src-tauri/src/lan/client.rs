@@ -15,7 +15,9 @@ impl Lan {
     fn connect(&self, ip: Ipv4Addr, expected: Option<&str>) -> Result<Channel> {
         ensure!(self.online() && local(ip), "请先上线并使用局域网 IPv4 地址");
         #[cfg(test)]
-        let port = self.test_port.load(SeqCst) as u16;
+        let port = expected
+            .and_then(|id| self.test_routes.lock().unwrap().get(id).copied())
+            .unwrap_or_else(|| self.test_port.load(SeqCst) as u16);
         #[cfg(not(test))]
         let port = PORT;
         let addr = SocketAddr::from((ip, port));
@@ -379,7 +381,14 @@ impl Lan {
                         let source = if folder.first().is_some_and(|part| part == chat::MARKER) {
                             let mut route = folder.clone();
                             route.push(n.to_owned());
-                            self.attachment_save(id, &route, &root, v["folder"] == true, epoch)?
+                            self.attachment_save(
+                                id,
+                                &route,
+                                &root,
+                                v["folder"] == true,
+                                epoch,
+                                op == "download",
+                            )?
                         } else {
                             self.download(id, &folder, &dir, n, v["folder"] == true, epoch)?;
                             Value::Null

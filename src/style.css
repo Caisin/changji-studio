@@ -1696,3 +1696,44 @@ tbody tr.recycledRow {
   width: 14px;
   height: 14px;
 }
+.enBadge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #eeeaff;
+  color: #57429d;
+  font-size: 11px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.scriptVersions {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0;
+  font-size: 13px;
+}
+.scriptVersions .row {
+  justify-content: space-between;
+}
+.scriptVersions small {
+  display: block;
+  color: var(--muted);
+}
+.versionRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+.versionRow .file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.versionRow select {
+  width: 96px;
+}

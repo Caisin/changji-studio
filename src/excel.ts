@@ -3,6 +3,7 @@ import { statusOf, taskType } from './taskFlow'
 import ExcelJS from 'exceljs'
 import {
   type DB,
+  fileLabel,
   projectCode,
   visibleWorkspace,
   groupName,
@@ -147,7 +148,7 @@ export async function excelBytes(source: DB) {
       day(p.schedule),
       day(p.film),
       p.notes,
-      p.files.map((f) => f.name).join('\n'),
+      p.files.map(fileLabel).join('\n'),
       p.id,
       p.formerDirector || '',
       p.hidden ? '是' : '否',

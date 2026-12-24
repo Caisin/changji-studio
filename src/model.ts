@@ -7,7 +7,14 @@ export const stages = {
 }
 export type Stage = keyof typeof stages
 export type Group = { id: string; name: string; aliases: string[] }
-export type FileInfo = { name: string; id: string; hash: string; date: string; translation: boolean }
+export type FileInfo = {
+  name: string
+  id: string
+  hash: string
+  date: string
+  translation: boolean
+  english?: boolean
+}
 export type Source = { name: string; hash: string; id: string }
 export type Project = {
   id: string
@@ -462,6 +469,17 @@ export const projectCode = (raw: string) =>
     .trim()
     .toUpperCase()
     .replace(/^(?:(海外|国内)[\s_－—-]*)?AIGC[\s_－—-]*(\d+)$/, '$1AIGC$2')
+const englishMark =
+  /英文(?:版|稿|剧本|本)?|英语(?:版|稿|剧本)|英译(?:版|稿|本)|(^|[^a-z])(?:english|eng|en)(?![a-z])/i
+function englishName(name: string) {
+  return englishMark.test(name.replace(/\.[^.]+$/, '').replace(/《[^》]*》/g, ' '))
+}
+export function isEnglish(file: FileInfo) {
+  return file.english ?? englishName(file.name)
+}
+export function fileLabel(file: FileInfo) {
+  return (isEnglish(file) ? '【英文版】' : '') + file.name
+}
 export function identify(name: string, db: DB, now = today()) {
   const base = name.replace(/\.[^.]+$/, '')
   const metadata = base.replace(/《[^》]*》/g, ' ')
@@ -486,6 +504,7 @@ export function identify(name: string, db: DB, now = today()) {
     base.match(/《(.+?)》/)?.[1] ||
     base
       .replace(fileCode, '')
+      .replace(englishMark, '$1')
       .replace(/翻译版?|译本|(?:全|共)?\d+集/gi, '')
       .replace(/^[-_ ]+|[-_ ]+$/g, '') ||
     base
@@ -495,6 +514,7 @@ export function identify(name: string, db: DB, now = today()) {
     episodes: +(base.match(/(\d{1,4})\s*集/)?.[1] || 0),
     dir: direct[0]?.id || '',
     date: day,
+    english: englishName(name),
     translation: /译本|翻译|\btrans\b/i.test(base),
     writer: fields.match(/编剧[：: ]*([\p{L}·]{1,12})/u)?.[1] || '',
     chief: fields.match(/(?:主编|接)[：: ]*([\p{L}·]{1,12})/u)?.[1] || '',
@@ -523,6 +543,22 @@ export function visibleWorkspace(db: DB): DB {
     tasks: db.tasks.filter((t) => !removed.has(t.pid)),
   }
 }
+export function linkEnglish(db: DB, project: Project, files: Source[]) {
+  const seen = new Set([
+    ...db.seen,
+    ...db.projects.flatMap((p) => p.files.map((f) => f.hash)),
+    ...project.files.map((f) => f.hash),
+  ])
+  const added = files.map((file) => {
+    const info = identify(file.name, db)
+    if (seen.has(file.hash)) throw Error(file.name + ' 已关联或在回收站中，请勿重复添加')
+    if (info.code && project.code.trim() && info.code !== projectCode(project.code))
+      throw Error(file.name + ' 编号与当前项目不一致')
+    seen.add(file.hash)
+    return { ...file, date: info.date, translation: false, english: true }
+  })
+  return [...project.files, ...added]
+}
 export function importFiles(db: DB, files: Source[]) {
   let count = 0,
     assigned = 0,
@@ -536,6 +572,16 @@ export function importFiles(db: DB, files: Source[]) {
       p = { ...blank(), title: info.title, code: info.code, episodes: info.episodes || 1 }
       db.projects.unshift(p)
     } else merged++
+    if (info.english) {
+      p.files.push({ ...f, english: true, translation: false, date: info.date })
+      db.seen.push(f.hash)
+      count++
+      continue
+    }
+    if (p.files.length && p.files.every(isEnglish) && p.title === identify(p.files[0].name, db).title) {
+      p.title = info.title
+      if (info.episodes) p.episodes = info.episodes
+    }
     if (info.dir && p.stage === 'pool') {
       p.dir = info.dir
       p.stage = 'active'
@@ -546,7 +592,7 @@ export function importFiles(db: DB, files: Source[]) {
     if (info.episodes && p.episodes === 1) p.episodes = info.episodes
     p.files.push({ ...f, translation: info.translation, date: info.date })
     const best = p.files
-      .filter((x) => x.date)
+      .filter((x) => x.date && !isEnglish(x))
       .sort((a, b) => Number(b.translation) - Number(a.translation) || b.date.localeCompare(a.date))[0]
     if (best && !p.locked) {
       if (p.schedule === p.start) p.schedule = best.date
@@ -622,7 +668,7 @@ export function csv(source: DB) {
           .join('、'),
       ),
       p.notes,
-      p.files.map((f) => f.name).join('、'),
+      p.files.map(fileLabel).join('、'),
     ]),
   ]
   return (

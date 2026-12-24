@@ -644,6 +644,45 @@ mod tests {
         Ok((temp, store, data, src))
     }
     #[test]
+    fn english_versions_survive_sqlite_and_restore() -> Result<()> {
+        let (home, mut store, db, _) = fixture()?;
+        store.commit(db, None, None)?;
+        let mut db = store.load()?.db;
+        let en = home.path().join("Echo.txt");
+        fs::write(&en, "English script")?;
+        let mut file = store.prepare(vec![en])?["files"][0].clone();
+        file["date"] = json!("");
+        file["translation"] = json!(false);
+        file["english"] = json!(true);
+        db["projects"][0]["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(file.clone());
+        store.commit(db, None, None)?;
+        let saved = store.load()?;
+        assert_eq!(saved.db["projects"][0]["files"][1], file);
+        let backup = tempfile::tempdir()?;
+        write_snapshot(&saved, backup.path(), Some(home.path()))?;
+        let tmp = tempfile::tempdir()?;
+        let mut fresh = Store {
+            home: tmp.path().to_owned(),
+            pending: HashMap::new(),
+        };
+        fresh.restore_checked(backup.path())?;
+        let restored = fresh.load()?;
+        assert_eq!(
+            restored.db["projects"][0]["files"],
+            saved.db["projects"][0]["files"]
+        );
+        let paths = index(&restored.db)?;
+        assert_eq!(paths.len(), 2);
+        assert_eq!(
+            fs::read_to_string(restored.root.join(&paths[file["id"].as_str().unwrap()]))?,
+            "English script"
+        );
+        Ok(())
+    }
+    #[test]
     fn rotating_snapshots_and_offline_recovery() -> Result<()> {
         let (_tmp, mut store, data, _) = fixture()?;
         store.commit(data, None, None)?;
