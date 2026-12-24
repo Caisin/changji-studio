@@ -121,7 +121,9 @@ impl Lan {
             }),
             proof: None,
         };
-        if let Err(e) = self.originate(v, m) {
+        if let Err(e) =
+            local_media::register(&self.home, &dest, None).and_then(|_| self.originate(v, m))
+        {
             let _ = fs::remove_dir_all(dest);
             return Err(e);
         }

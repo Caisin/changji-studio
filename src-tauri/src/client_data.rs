@@ -9,8 +9,7 @@ use std::{
 
 const SETTINGS: &str = "data-location.json";
 const CATALOG: &str = "studios.sqlite3";
-const PREVIEW: &str = "打开缓存";
-const CLIPBOARD: &str = "局域网复制";
+use local_media::{Origin, CLIPBOARD, PREVIEW};
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct Settings {
     active: Option<PathBuf>,
@@ -91,6 +90,7 @@ fn database_file(name: &str) -> bool {
             | "project-access.sqlite3"
             | "conversations.sqlite3"
             | "sharing.sqlite3"
+            | local_media::INDEX
     )
 }
 // Exclude WebView files, bootstrap settings, locks and unrelated files.
@@ -110,17 +110,34 @@ fn category(name: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+fn copy_tree(
+    src: &Path,
+    dst: &Path,
+    index: &local_media::Index,
+    linked: &mut HashMap<String, PathBuf>,
+) -> Result<()> {
     let m = fs::symlink_metadata(src)?;
     ensure!(!m.is_symlink(), "发现链接，未迁移 {}", src.display());
     if m.is_dir() {
         fs::create_dir(dst)?;
         for entry in fs::read_dir(src)? {
             let entry = entry?;
-            copy_tree(&entry.path(), &dst.join(entry.file_name()))?;
+            copy_tree(&entry.path(), &dst.join(entry.file_name()), index, linked)?;
         }
     } else {
         ensure!(m.is_file(), "发现特殊文件，未迁移 {}", src.display());
+        if let Some(id) = index.storage.get(src) {
+            if let Some(first) = linked.get(id) {
+                if fingerprint(src)? == fingerprint(first)? && fs::hard_link(first, dst).is_ok() {
+                    let mut perms = fs::metadata(first)?.permissions();
+                    perms.set_readonly(true);
+                    fs::set_permissions(first, perms)?;
+                    return Ok(());
+                }
+            } else {
+                linked.insert(id.clone(), dst.to_owned());
+            }
+        }
         // A private temporary file also protects the device key.
         transfer(src, dst)?;
         ensure!(
@@ -180,6 +197,8 @@ fn migrate(base: &Path, root: &Path, dest: &Path) -> Result<()> {
     for rel in &dirs {
         let from = root.join(rel);
         let to = stage.path().join(rel);
+        let index = local_media::load(&from)?;
+        let mut linked = HashMap::new();
         fs::create_dir_all(&to)?;
         for entry in fs::read_dir(&from)? {
             let entry = entry?;
@@ -193,7 +212,7 @@ fn migrate(base: &Path, root: &Path, dest: &Path) -> Result<()> {
             if n.ends_with(".sqlite3") {
                 copy_db(&src, &dst, &from, &dest.join(rel))?;
             } else {
-                copy_tree(&src, &dst)?;
+                copy_tree(&src, &dst, &index, &mut linked)?;
             }
         }
     }
@@ -316,14 +335,63 @@ fn measure(path: &Path, depth: usize) -> Result<Usage> {
     }
     Ok(size)
 }
+#[derive(Serialize, Default)]
+struct SessionUsage {
+    studio: String,
+    title: String,
+    kind: String,
+    total: Usage,
+    eligible: Usage,
+}
 #[derive(Serialize)]
 struct Scan {
     ticket: String,
     total: Usage,
     groups: BTreeMap<String, Usage>,
     eligible: Usage,
+    sessions: BTreeMap<String, SessionUsage>,
     #[serde(skip)]
-    candidates: Vec<(PathBuf, Usage)>,
+    candidates: Vec<(PathBuf, Usage, String)>,
+}
+impl Scan {
+    // Count the bytes once, preferring durable copies. Session sizes are
+    // logical, so selecting a room never changes the size of another room.
+    fn discount_links(&mut self, home: &Path, index: local_media::Index) -> Result<()> {
+        let mut paths = vec![];
+        for (path, storage) in index.storage {
+            let rel = path.strip_prefix(home)?;
+            let Some(name) = rel.iter().next().and_then(|p| p.to_str()) else {
+                continue;
+            };
+            let Some(label) = category(name) else {
+                continue;
+            };
+            if resolve(home, rel).is_ok() && path.is_file() {
+                paths.push((matches!(name, PREVIEW | CLIPBOARD), label, storage, path));
+            }
+        }
+        paths.sort_by_key(|p| p.0);
+        let mut first = HashMap::new();
+        for (_, label, storage, path) in paths {
+            match first.entry(storage) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(path);
+                }
+                std::collections::hash_map::Entry::Occupied(v) => {
+                    if same_file::is_same_file(v.get(), &path).unwrap_or(false) {
+                        if let (Some(group), Ok(m)) =
+                            (self.groups.get_mut(label), fs::metadata(&path))
+                        {
+                            let bytes = m.len().min(group.bytes);
+                            group.bytes -= bytes;
+                            self.total.bytes -= bytes;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 impl Location {
     fn inspect(&mut self, days: u64) -> Result<Value> {
@@ -334,9 +402,19 @@ impl Location {
             total: Usage::default(),
             groups: BTreeMap::new(),
             eligible: Usage::default(),
+            sessions: BTreeMap::new(),
             candidates: vec![],
         };
+        let catalog = read_db(&self.root.join(CATALOG))?;
         for rel in homes(&self.root)? {
+            let home = self.root.join(&rel);
+            let index = local_media::load(&home)?;
+            let studio_id = rel.file_name().and_then(|id| id.to_str()).unwrap_or("main");
+            let studio: String =
+                catalog.query_row("SELECT name FROM studios WHERE id=?", [studio_id], |r| {
+                    r.get(0)
+                })?;
+            let legacy = Origin::new("unclassified", "其他", "未归类的旧缓存");
             for entry in fs::read_dir(self.root.join(&rel))? {
                 let entry = entry?;
                 let name = entry.file_name();
@@ -354,10 +432,28 @@ impl Location {
                         if child.file_type()?.is_dir()
                             && Uuid::parse_str(&uuid).is_ok_and(|id| id.to_string() == uuid)
                             && !size.unsafe_entry
-                            && size.newest.is_some_and(|t| t <= cutoff)
+                            && size.files > 0
                         {
-                            scan.eligible.merge(&size);
-                            scan.candidates.push((rel.join(n).join(uuid), size));
+                            let o = index
+                                .origins
+                                .get(&(n.to_owned(), uuid.clone()))
+                                .unwrap_or(&legacy);
+                            let id = json!([studio_id, o.scope]).to_string();
+                            let session =
+                                scan.sessions
+                                    .entry(id.clone())
+                                    .or_insert_with(|| SessionUsage {
+                                        studio: studio.clone(),
+                                        title: o.title.clone(),
+                                        kind: o.kind.clone(),
+                                        ..Default::default()
+                                    });
+                            session.total.merge(&size);
+                            if size.newest.is_some_and(|t| t <= cutoff) {
+                                session.eligible.merge(&size);
+                                scan.eligible.merge(&size);
+                                scan.candidates.push((rel.join(n).join(uuid), size, id));
+                            }
                         }
                     }
                 } else {
@@ -376,20 +472,39 @@ impl Location {
                 scan.total.merge(&usage);
                 scan.groups.entry(label.into()).or_default().merge(&usage);
             }
+            scan.discount_links(&home, index)?;
         }
         let result = serde_json::to_value(&scan)?;
         self.scan = Some(scan);
         Ok(result)
     }
-    fn clean(&mut self, ticket: &str) -> Result<Value> {
+    fn clean(&mut self, payload: &Value) -> Result<Value> {
+        let (ticket, selected) = if let Some(ticket) = payload.as_str() {
+            (ticket, None)
+        } else {
+            let ids = serde_json::from_value::<std::collections::HashSet<String>>(
+                payload["sessions"].clone(),
+            )?;
+            ensure!(!ids.is_empty(), "请选择会话");
+            (text(payload, "ticket")?, Some(ids))
+        };
         let scan = self
             .scan
             .take()
             .filter(|s| s.ticket == ticket)
             .context("统计已过期，请重新统计")?;
+        if let Some(ids) = &selected {
+            ensure!(
+                ids.iter().all(|id| scan.sessions.contains_key(id)),
+                "会话已变化，请重新统计"
+            );
+        }
         let mut removed = Usage::default();
         let mut skipped = 0;
-        for (relative, before) in scan.candidates {
+        for (relative, before, id) in scan.candidates {
+            if selected.as_ref().is_some_and(|ids| !ids.contains(&id)) {
+                continue;
+            }
             let result = (|| -> Result<()> {
                 let dir = resolve(&self.root, &relative)?;
                 ensure!(dir.is_dir() && measure(&dir, 0)? == before, "缓存已变化");
@@ -397,6 +512,9 @@ impl Location {
                 Ok(())
             })();
             if result.is_ok() {
+                let studio = relative.parent().unwrap().parent().unwrap();
+                let _ =
+                    local_media::forget(&self.root.join(studio), relative.strip_prefix(studio)?);
                 removed.merge(&before)
             } else {
                 skipped += 1
@@ -440,18 +558,38 @@ pub async fn client_data(app: tauri::AppHandle, op: String, payload: Value) -> R
             }
             "cancel" => data.schedule(false),
             "stats" => data.inspect(payload.as_u64().context("请选择统计范围")?),
-            "clean" => {
+            "clean" | "merge_legacy" => {
                 let state = app.state::<App>();
-                let sessions = state.sessions.lock().map_err(|_| anyhow!("工作室锁异常"))?;
+                let networks: Vec<_> = state
+                    .sessions
+                    .lock()
+                    .map_err(|_| anyhow!("工作室锁异常"))?
+                    .values()
+                    .filter_map(|s| s.network.as_ref().ok().cloned())
+                    .collect();
                 let mut guards = vec![];
-                for net in sessions.values().filter_map(|s| s.network.as_ref().ok()) {
+                for net in &networks {
                     guards.push(
                         net.outgoing
                             .try_lock()
-                            .map_err(|_| anyhow!("文件传输中，请稍后清理"))?,
+                            .map_err(|_| anyhow!("文件传输中，请稍后重试"))?,
                     );
                 }
-                data.clean(payload.as_str().context("请先统计")?)
+                if op == "merge_legacy" {
+                    ensure!(
+                        data.scan.take().is_some_and(|s| payload == s.ticket),
+                        "请重新统计"
+                    );
+                    let (mut merged, mut skipped) = (0, 0);
+                    for rel in homes(&data.root)? {
+                        let (count, errors) = local_media::merge_legacy(&data.root.join(rel))?;
+                        merged += count;
+                        skipped += errors;
+                    }
+                    Ok(json!({"merged":merged,"skipped":skipped}))
+                } else {
+                    data.clean(&payload)
+                }
             }
             _ => bail!("未知存储操作"),
         }
@@ -603,19 +741,135 @@ mod tests {
         assert_eq!(data.inspect(7)?["eligible"]["files"], 0);
         let stats = data.inspect(0)?;
         assert_eq!(stats["eligible"], json!({"files":2,"bytes":7}));
-        assert!(data.clean("invalid").is_err());
+        assert!(data.clean(&json!("invalid")).is_err());
         let stats = data.inspect(0)?;
         fs::write(cache.join("test.txt"), "1234")?;
-        let out = data.clean(text(&stats, "ticket")?)?;
+        let out = data.clean(&stats["ticket"])?;
         assert_eq!(out["removed"], json!({"files":1,"bytes":4}));
         assert_eq!(out["skipped"], 1);
         assert!(!clip.exists());
         assert!(cache.is_dir());
-        assert!(data.clean(text(&stats, "ticket")?).is_err());
+        assert!(data.clean(&stats["ticket"]).is_err());
         let stats = data.inspect(0)?;
-        data.clean(text(&stats, "ticket")?)?;
+        data.clean(&stats["ticket"])?;
         assert!(!cache.exists());
         assert!(keep.iter().all(|p| p.exists()));
+        Ok(())
+    }
+
+    #[test]
+    fn session_cleanup_preserves_shared_bytes_across_migration() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        let app = App::open(root.into(), File::create(root.join("test.lock"))?)?;
+        let other = app.manage("create", "main", "配音室")?;
+        let sub = root.join("workspaces").join(other.as_str().unwrap());
+        drop(app);
+        let add = |base: &Path,
+                   folder: &str,
+                   scope: &str,
+                   name: &str,
+                   bytes: &str|
+         -> Result<PathBuf> {
+            let entry = base.join(folder).join(Uuid::new_v4().to_string());
+            fs::create_dir_all(&entry)?;
+            let file = entry.join(name);
+            fs::write(&file, bytes)?;
+            if !scope.is_empty() {
+                local_media::register(base, &entry, Some(Origin::new(scope, "群聊", "同名组")))?;
+            }
+            Ok(file.strip_prefix(root)?.into())
+        };
+        let a = add(root, PREVIEW, "a", "样片", "abc")?;
+        let b = add(root, CLIPBOARD, "b", "改名", "abc")?;
+        let c = add(root, PREVIEW, "b", "样片", "xyz")?;
+        let d = add(&sub, PREVIEW, "a", "样片", "abc")?;
+        let old = add(root, PREVIEW, "", "旧", "1")?;
+        let mut loc = Location::start(root.into())?;
+        let target = tempfile::tempdir()?;
+        loc.plan(target.path())?;
+        loc.schedule(true)?;
+        for step in 0..2 {
+            if step > 0 {
+                loc = Location::start(root.into())?;
+                assert_ne!(loc.root, root);
+            }
+            let file = loc.root.join(&a);
+            assert!(same_file::is_same_file(&file, loc.root.join(&b))?);
+            assert!(!same_file::is_same_file(&file, loc.root.join(&c))?);
+            assert!(!same_file::is_same_file(&file, loc.root.join(&d))?);
+            assert!(file.metadata()?.permissions().readonly());
+            let stats = loc.inspect(0)?;
+            assert_eq!(stats["sessions"].as_object().unwrap().len(), 4);
+            let g = &stats["groups"];
+            assert_eq!(
+                g["预览缓存"]["bytes"].as_u64().unwrap()
+                    + g["剪贴板临时文件"]["bytes"].as_u64().unwrap(),
+                10
+            );
+            assert_eq!(stats["eligible"]["bytes"], 13);
+        }
+        let id = json!(["main", "a"]).to_string();
+        for ids in [json!([]), json!([id, "unknown"]), Value::Null] {
+            let stats = loc.inspect(0)?;
+            assert!(loc
+                .clean(&json!({"ticket":stats["ticket"],"sessions":ids}))
+                .is_err());
+            assert!(loc.root.join(&a).is_file());
+        }
+        let stats = loc.inspect(0)?;
+        let result = loc.clean(&json!({"ticket":stats["ticket"],"sessions":[id]}))?;
+        assert_eq!(result["removed"]["files"], 1);
+        assert!(!loc.root.join(&a).exists());
+        assert_eq!(fs::read(loc.root.join(&b))?, b"abc");
+        assert_eq!(fs::read(loc.root.join(&c))?, b"xyz");
+        assert!(loc.root.join(&d).is_file() && loc.root.join(&old).is_file());
+        assert_eq!(local_media::load(&loc.root)?.storage.len(), 2);
+        let stats = loc.inspect(0)?;
+        assert_eq!(stats["sessions"].as_object().unwrap().len(), 3);
+        let ids = stats["sessions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| !k.contains("unclassified"))
+            .collect::<Vec<_>>();
+        let result = loc.clean(&json!({"ticket":stats["ticket"],"sessions":ids}))?;
+        assert_eq!(result["removed"]["files"], 3);
+        assert!(loc.root.join(&old).exists() && root.join(a).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_duplicates_keep_permanent_replica_after_cache_cleanup() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        drop(App::open(
+            root.into(),
+            File::create(root.join("test.lock"))?,
+        )?);
+        let make = |folder: &str| root.join(folder).join(Uuid::new_v4().to_string());
+        let share = make("会话共享").join("文件");
+        let cache = make(PREVIEW).join("文件");
+        let replica = make("群文件副本");
+        let export = make("局域网收件").join("文件");
+        for file in [&share, &cache, &replica, &export] {
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, "abc")?;
+        }
+        assert_eq!(local_media::merge_legacy(root)?, (2, 0));
+        assert_eq!(local_media::merge_legacy(root)?, (0, 0));
+        assert!(
+            same_file::is_same_file(&share, &cache)? && same_file::is_same_file(&share, &replica)?
+        );
+        assert!(!same_file::is_same_file(&share, &export)?);
+        let mut loc = Location::start(root.into())?;
+        let stats = loc.inspect(0)?;
+        assert_eq!(stats["groups"]["预览缓存"]["bytes"], 0);
+        assert_eq!(stats["groups"]["聊天附件与群副本"]["bytes"], 3);
+        loc.clean(&stats["ticket"])?;
+        assert!(!cache.exists());
+        assert_eq!(fs::read(replica)?, b"abc");
+        assert_eq!(fs::read(share)?, b"abc");
         Ok(())
     }
 }

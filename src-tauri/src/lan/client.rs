@@ -382,6 +382,18 @@ impl Lan {
                             self.download(id, &folder, &dir, n, v["folder"] == true, epoch)?;
                             Value::Null
                         };
+                        if op != "download" {
+                            let origin = if folder.first().is_some_and(|p| p == chat::MARKER) {
+                                self.cache_room(folder.get(1).context("附件缺失")?, id)?
+                            } else {
+                                local_media::Origin::new(
+                                    &format!("share:{id}"),
+                                    "共享目录",
+                                    &format!("设备 {}", id.chars().take(8).collect::<String>()),
+                                )
+                            };
+                            local_media::register(&self.home, &root, Some(origin))?;
+                        }
                         if op == "preview" {
                             open::that(root.join(n))?;
                         }

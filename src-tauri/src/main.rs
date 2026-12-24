@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 mod client_data;
 mod lan;
+mod local_media;
 mod recovery;
 mod storage;
 mod studios;

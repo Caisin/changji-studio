@@ -413,6 +413,11 @@ impl Attachment<'_> {
             let blob = Uuid::new_v4().to_string();
             let stored = (|| -> Result<()> {
                 dir.copy(name, &cache, &blob)?;
+                local_media::register(
+                    &self.net.home,
+                    &self.net.home.join(CACHE).join(&blob),
+                    None,
+                )?;
                 self.remember(path, &seal, None, Some(&blob))
             })();
             if let Err(e) = stored {

@@ -256,7 +256,8 @@ impl Lan {
         let dest = root.join(&id);
         fs::rename(temp.path(), &dest)?;
         // Check membership/permission again after the transfer.
-        let result = self.post(peer, v, epoch, true, &id, &file);
+        let result = local_media::register(&self.home, &dest, None)
+            .and_then(|_| self.post(peer, v, epoch, true, &id, &file));
         if result.as_ref().map_or(true, |r| r["duplicate"] == true) {
             let _ = fs::remove_dir_all(dest);
         }
@@ -336,6 +337,7 @@ impl Lan {
                 .is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
             "已有同名项目，请更换保存目录"
         );
+        let caption = v["caption"].take();
         v["op"] = json!("task_comment_get");
         let (parts, ch, local) = if host.is_empty() {
             let dir = self.comment_dir(None, &v, epoch, false)?;
@@ -375,6 +377,15 @@ impl Lan {
             staging.hard_link(&name, &folder, &name)?;
         }
         if preview {
+            drop(staging);
+            drop(tmp);
+            let scope = json!(["task", host, v["pid"], v["task"]]).to_string();
+            let origin = local_media::Origin::new(
+                &scope,
+                "任务讨论",
+                caption.as_str().unwrap_or("任务附件"),
+            );
+            local_media::register(&self.home, &root, Some(origin))?;
             open::that(root.join(name))?;
         }
         Ok(json!({"ok":true}))

@@ -357,7 +357,9 @@ impl Lan {
                     });
                     let dest = base.join(&id);
                     fs::rename(tmp.path(), &dest)?;
-                    if let Err(err) = self.originate(v, m) {
+                    if let Err(err) = local_media::register(&self.home, &dest, None)
+                        .and_then(|_| self.originate(v, m))
+                    {
                         let _ = fs::remove_dir_all(dest);
                         return Err(err);
                     }
@@ -367,11 +369,24 @@ impl Lan {
             _ => bail!("未知会话操作"),
         }
     }
+    fn file_room(&self, message: &str, sender: &str) -> Result<Room> {
+        let raw:String=self.chat.lock().unwrap().query_row(
+            "SELECT r.info FROM messages m JOIN rooms r ON r.id=m.room WHERE m.id=? AND m.sender=? AND m.card!='null'",
+            params![message,sender],|r|r.get(0)).context("附件不存在")?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+    pub(super) fn cache_room(&self, message: &str, sender: &str) -> Result<local_media::Origin> {
+        let r = self.file_room(message, sender)?;
+        let (kind, title) = if r.title.is_empty() {
+            ("私聊", r.people.get(sender).map_or("成员", String::as_str))
+        } else {
+            ("群聊", r.title.as_str())
+        };
+        Ok(local_media::Origin::new(&r.id, kind, title))
+    }
     pub(super) fn chat_dir(&self, peer: &str, path: &[String]) -> Result<Dir> {
         let id = path.get(1).context("附件缺失")?;
-        let db = self.chat.lock().unwrap();
-        let info:String=db.query_row("SELECT r.info FROM messages m JOIN rooms r ON r.id=m.room WHERE m.id=? AND m.sender=? AND m.card!='null'",params![id,self.key.id],|r|r.get(0)).context("附件不存在")?;
-        let r: Room = serde_json::from_str(&info)?;
+        let r = self.file_room(id, &self.key.id)?;
         ensure!(r.people.contains_key(peer), "无权访问该会话文件");
         files::walk(files::base(&self.home, SHARES)?, &path[1..])
     }

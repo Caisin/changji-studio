@@ -2052,6 +2052,7 @@ function App({
           {talk && (
             <Discussion
               key={talk.id}
+              caption={find(talk.pid).title + ' · ' + taskName(talk)}
               task={talk.id}
               pid={talk.pid}
               host={remote?.id || ''}

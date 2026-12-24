@@ -2214,3 +2214,43 @@ fn discussion_drop_mixed_batch_preserves_host_copy() -> Result<()> {
     assert_eq!(fs::read_to_string(copy.join("说明.md"))?, "说明");
     Ok(())
 }
+
+#[test]
+fn chat_rooms_reuse_content_without_sharing_permissions() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let third = tempfile::tempdir()?;
+    let c = node(third.path())?;
+    let source = tempfile::tempdir()?;
+    let a = node(home.path())?;
+    let b = node(second.path())?;
+    chat_route(&a, &b)?;
+    chat_route(&a, &c)?;
+    let dm = a.action("chat_create", json!({"ids":[b.key.id],"title":""}), vec![])?;
+    let group = a.action(
+        "chat_create",
+        json!({"ids":[b.key.id,c.key.id],"title":"制作组"}),
+        vec![],
+    )?;
+    let folder = source.path().join("素材");
+    fs::create_dir(&folder)?;
+    let original = folder.join("分镜.txt");
+    fs::write(&original, "初版")?;
+    let file = a.action("chat_file", json!({"room":dm}), vec![original.clone()])?;
+    let dir = a.action("chat_folder", json!({"room":group}), vec![folder])?;
+    let shares = home.path().join("会话共享");
+    let one = shares.join(file.as_str().unwrap()).join("分镜.txt");
+    let two = shares.join(dir.as_str().unwrap()).join("素材/分镜.txt");
+    assert!(same_file::is_same_file(&one, &two)?);
+    assert!(!same_file::is_same_file(&original, &one)?);
+    fs::write(original, "改稿")?;
+    assert_eq!(fs::read_to_string(two)?, "初版");
+    let route = |id: &Value| vec![".chat".into(), id.as_str().unwrap().into()];
+    assert!(a.chat_dir(&c.key.id, &route(&file)).is_err());
+    assert!(a.chat_dir(&c.key.id, &route(&dir)).is_ok());
+    let author = &a.key.id;
+    assert_eq!(a.cache_room(file.as_str().unwrap(), author)?.kind, "私聊");
+    assert_eq!(a.cache_room(dir.as_str().unwrap(), author)?.title, "制作组");
+    assert!(a.cache_room(dir.as_str().unwrap(), &b.key.id).is_err());
+    Ok(())
+}

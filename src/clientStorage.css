@@ -140,3 +140,71 @@
     display: none;
   }
 }
+.diskUsage {
+  flex-wrap: wrap;
+}
+.diskRooms {
+  margin: 16px 0 10px;
+  font-size: 13px;
+}
+.diskRooms input[type='search'] {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+.diskList {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: auto;
+  max-height: min(330px, 40vh);
+}
+.diskList label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px;
+  cursor: pointer;
+}
+.diskList label + label {
+  border-top: 1px solid var(--line);
+}
+.diskList label:has(:checked) {
+  background: #f4f1ff;
+  color: #5640bf;
+}
+.diskList input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--purple);
+}
+.diskList strong,
+.diskList small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.diskList small {
+  color: #72798e;
+  font-size: 12px;
+  margin-top: 4px;
+}
+.diskList div:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.diskList p {
+  padding: 20px;
+  text-align: center;
+}
+.diskTargets {
+  max-height: 20vh;
+  overflow: auto;
+}
+.diskCaption {
+  line-height: 1.75;
+}

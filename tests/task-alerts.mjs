@@ -181,6 +181,26 @@ try {
             }
             return {
               ticket: 'scan-' + payload,
+              sessions:
+                payload === 0 && !cleared
+                  ? {
+                      dm: {
+                        studio: '星光工作室',
+                        title: '小周',
+                        kind: '私聊',
+                        total: { files: 3, bytes: 12000000 },
+                        eligible: { files: 3, bytes: 12000000 },
+                      },
+                      group: {
+                        studio: '星光工作室',
+                        title: '剪辑组',
+                        kind: '群聊',
+                        total: { files: 13, bytes: 31000000 },
+                        eligible: { files: 13, bytes: 31000000 },
+                      },
+                    }
+                  : {},
+
               total: { files: 107, bytes: Object.values(groups).reduce((n, g) => n + g.bytes, 0) },
               eligible: cleared
                 ? { files: 0, bytes: 0 }
@@ -192,10 +212,15 @@ try {
               groups,
             }
           }
+          if (op === 'clean' && payload?.ticket === 'scan-0') {
+            window.cleanedRooms = payload.sessions
+            return { removed: { files: 3, bytes: 12000000 }, skipped: 0 }
+          }
           if (op === 'clean' && payload === 'scan-0') {
             cleared = true
             return { removed: { files: 16, bytes: 43000000 }, skipped: 0 }
           }
+          if (op === 'merge_legacy' && payload === 'scan-7') return { merged: 2, skipped: 1 }
           if (op === 'choose') return sampleDest
           if (op === 'schedule' && payload === sampleDest) {
             locationInfo.pending = payload
@@ -310,6 +335,13 @@ try {
   const storage = p.getByRole('dialog', { name: '本机存储' })
   await storage.getByText(/可清理 9 个文件/).waitFor()
   await p.screenshot({ path: '.evidence/client-storage.png' })
+  await click('合并旧附件')
+  await p.keyboard.press('Escape')
+  assert.equal(await p.evaluate(() => window.storageCalls.includes('merge_legacy')), false)
+  await click('合并旧附件')
+  await click('确认合并')
+  await storage.getByText(/已合并 2 个重复文件，跳过 1 项/).waitFor()
+  console.log('旧附件合并确认、取消与跳过提示通过')
   await storage.getByLabel('临时文件范围').selectOption('30')
   await storage.getByText(/可清理 1 个文件/).waitFor()
   await storage.getByLabel('临时文件范围').selectOption('0')
@@ -318,6 +350,21 @@ try {
   await storage.getByText(/将永久删除/).waitFor()
   await p.keyboard.press('Escape')
   assert.equal(await p.evaluate(() => window.storageCalls.includes('clean')), false)
+  await click('按会话清理')
+  assert.ok(await storage.getByText('清理临时文件', { exact: true }).isDisabled())
+  await storage.getByLabel('搜索会话').fill('小周')
+  assert.equal(await storage.getByRole('checkbox').count(), 1)
+  await storage.getByRole('checkbox').check()
+  await storage.getByLabel('搜索会话').fill('')
+  await storage.getByText(/可清理 3 个文件/).waitFor()
+  await p.screenshot({ path: '.evidence/conversation-cleanup.png' })
+  await click('清理临时文件')
+  await storage.getByText(/已选 1 个会话.*小周/).waitFor()
+  await click('确认清理')
+  await storage.getByText(/已清理 3 个文件/).waitFor()
+  assert.deepEqual(await p.evaluate(() => window.cleanedRooms), ['dm'])
+  await click('返回全部会话')
+  console.log('按会话搜索、勾选与独立清理通过')
   await click('清理临时文件')
   await click('确认清理')
   await storage.getByText(/已清理 16 个文件/).waitFor()

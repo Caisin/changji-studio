@@ -36,6 +36,7 @@ type Page = {
   offset: number
 }
 type Props = {
+  caption: string
   host: string
   task: string
   pid: string
@@ -59,7 +60,7 @@ function restore(key: string): Draft {
     return empty
   }
 }
-export function Discussion({ host, task, pid, alert, toast, refresh }: Props) {
+export function Discussion({ caption, host, task, pid, alert, toast, refresh }: Props) {
   const scope = { id: host, task, pid }
   const key = scoped('discussion:' + JSON.stringify(scope))
   const [draft, edit] = useState(() => restore(key))
@@ -302,7 +303,7 @@ export function Discussion({ host, task, pid, alert, toast, refresh }: Props) {
                   </p>
                   {item.file && (
                     <Attachment
-                      discussion={{ pid, task }}
+                      discussion={{ pid, task, caption }}
                       m={{ id: item.id, from: host, file: item.file }}
                       own={false}
                       toast={toast}

@@ -6,7 +6,14 @@ import './clientStorage.css'
 
 type Info = { root: string; pending?: string; note: string }
 type Usage = { bytes: number; files: number }
-type Stats = { ticket: string; total: Usage; eligible: Usage; groups: Record<string, Usage> }
+type SessionUsage = { studio: string; title: string; kind: string; total: Usage; eligible: Usage }
+type Stats = {
+  sessions: Record<string, SessionUsage>
+  ticket: string
+  total: Usage
+  eligible: Usage
+  groups: Record<string, Usage>
+}
 const request = <T,>(op: string, payload: unknown = null) => invoke<T>('client_data', { op, payload })
 const size = (bytes: number) =>
   bytes >= 1024 ** 4
@@ -30,11 +37,14 @@ export function ClientStorage({ close }: { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [info, setInfo] = useState<Info>()
   const [stats, setStats] = useState<Stats>()
+  const [byRoom, setByRoom] = useState(false)
+  const [query, search] = useState('')
+  const [picked, pick] = useState<string[]>([])
   const [days, period] = useState(7)
   const [busy, work] = useState('')
   const [error, fail] = useState('')
   const [result, notify] = useState('')
-  const [confirm, ask] = useState<{ path: string } | { clean: true }>()
+  const [confirm, ask] = useState<{ path: string } | { clean: true } | { merge: true }>()
   async function run(label: string, fn: () => Promise<void>) {
     work(label)
     fail('')
@@ -49,6 +59,7 @@ export function ClientStorage({ close }: { close: () => void }) {
     }
   }
   async function scan(age: number) {
+    pick([])
     setStats(undefined)
     setStats(await request<Stats>('stats', age))
   }
@@ -63,6 +74,21 @@ export function ClientStorage({ close }: { close: () => void }) {
     void refresh()
     return () => el.close()
   }, [])
+  const rooms = Object.entries(stats?.sessions ?? {}).sort(
+    (a, b) => b[1].eligible.bytes - a[1].eligible.bytes || b[1].total.bytes - a[1].total.bytes,
+  )
+  const visible = rooms.filter(([, room]) =>
+    [room.title, room.studio, room.kind].some((t) =>
+      t.toLowerCase().includes(query.trim().toLowerCase()),
+    ),
+  )
+  const selected = rooms.filter(([id]) => picked.includes(id))
+  const amount = byRoom
+    ? selected.reduce(
+        (sum, [, r]) => ({ files: sum.files + r.eligible.files, bytes: sum.bytes + r.eligible.bytes }),
+        { files: 0, bytes: 0 },
+      )
+    : stats?.eligible
   function apply() {
     if (!confirm) return
     if ('path' in confirm)
@@ -70,9 +96,24 @@ export function ClientStorage({ close }: { close: () => void }) {
         setInfo(await request<Info>('schedule', confirm.path))
         ask(undefined)
       })
+    else if ('merge' in confirm && stats)
+      void run('正在核对旧附件内容，大文件可能需要几分钟…', async () => {
+        const done = await request<{ merged: number; skipped: number }>('merge_legacy', stats.ticket)
+        ask(undefined)
+        notify(
+          '已合并 ' +
+            done.merged +
+            ' 个重复文件' +
+            (done.skipped ? '，跳过 ' + done.skipped + ' 项无法处理的附件' : ''),
+        )
+        await scan(days)
+      })
     else if (stats)
       void run('清理中…', async () => {
-        const done = await request<{ removed: Usage; skipped: number }>('clean', stats.ticket)
+        const done = await request<{ removed: Usage; skipped: number }>(
+          'clean',
+          byRoom ? { ticket: stats.ticket, sessions: picked } : stats.ticket,
+        )
         ask(undefined)
         notify(
           '已清理 ' +
@@ -113,7 +154,7 @@ export function ClientStorage({ close }: { close: () => void }) {
             </button>
           </p>
         )}
-        {info && (
+        {info && !byRoom && (
           <>
             <div className="diskLine">
               <b>客户端数据目录</b>
@@ -171,14 +212,34 @@ export function ClientStorage({ close }: { close: () => void }) {
                 </p>
                 <p>校验成功后切换到新目录，旧数据仍保留。目录外的剧本和另存文件位置不变。</p>
               </>
+            ) : 'merge' in confirm ? (
+              <>
+                <b>合并本机历史重复附件？</b>
+                <p>
+                  逐个工作室检查聊天附件、群文件副本、任务讨论和临时缓存。相同内容共用一份只读数据，保留各自的名称、消息和访问权限。
+                </p>
+                <p>
+                  请先保存并关闭正在编辑的附件。原始文件和手动下载不参与合并。扫描期间请保持磁盘连接，不支持硬链接的磁盘会保留独立副本。
+                </p>
+              </>
             ) : (
               <>
-                <b>确认清理 {stats && describe(stats.eligible)}？</b>
+                <b>确认清理 {amount && describe(amount)}？</b>
+                <p className="diskTargets">
+                  {byRoom
+                    ? '已选 ' +
+                      selected.length +
+                      ' 个会话 · ' +
+                      selected.map(([, r]) => r.studio + ' / ' + r.title).join('、')
+                    : '范围为本机所有工作室的全部会话和未归类缓存'}
+                </p>
                 <p>
                   将永久删除{days ? days + ' 天前的' : '全部符合条件的'}
                   预览和剪贴板临时副本。请先另存编辑过的预览，并完成剪贴板粘贴。
                 </p>
-                <p>保留项目、消息、任务附件、共享文件、群文件副本、备份和另存的下载。</p>
+                <p>
+                  保留项目、消息、任务附件、共享文件、群文件副本、备份和另存的下载。其他会话还在使用的文件会保留。
+                </p>
               </>
             )}
             <div className="diskActions">
@@ -186,11 +247,11 @@ export function ClientStorage({ close }: { close: () => void }) {
                 取消
               </button>
               <button
-                className={'btn ' + ('path' in confirm ? 'primary' : 'confirmRemoval')}
+                className={'btn ' + ('clean' in confirm ? 'confirmRemoval' : 'primary')}
                 disabled={!!busy}
                 onClick={apply}
               >
-                {'path' in confirm ? '下次启动时迁移' : '确认清理'}
+                {'path' in confirm ? '下次启动时迁移' : 'merge' in confirm ? '确认合并' : '确认清理'}
                 <ArrowRight />
               </button>
             </div>
@@ -200,12 +261,21 @@ export function ClientStorage({ close }: { close: () => void }) {
             <div className="diskLine diskUsage">
               <b>空间占用</b>
               <strong>{stats ? size(stats.total.bytes) : '—'}</strong>
+              {!byRoom && (
+                <button
+                  className="link"
+                  disabled={!!busy || !stats}
+                  onClick={() => ask({ merge: true })}
+                >
+                  合并旧附件
+                </button>
+              )}
               <button className="link" disabled={!!busy} onClick={refresh}>
                 <RefreshCw />
                 重新统计
               </button>
             </div>
-            {stats && (
+            {stats && !byRoom && (
               <>
                 <div className="diskBar">
                   {groups.map(([key, g], i) => (
@@ -225,6 +295,18 @@ export function ClientStorage({ close }: { close: () => void }) {
             )}
             <div className="diskLine diskUsage">
               <b>临时文件</b>
+              <button
+                className="link"
+                disabled={!!busy}
+                onClick={() => {
+                  pick([])
+                  search('')
+                  setByRoom(!byRoom)
+                  notify('')
+                }}
+              >
+                {byRoom ? '返回全部会话' : '按会话清理'}
+              </button>
               <select
                 aria-label="临时文件范围"
                 value={days}
@@ -241,16 +323,62 @@ export function ClientStorage({ close }: { close: () => void }) {
               </select>
               <button
                 className="btn"
-                disabled={!!busy || !stats?.eligible.files}
+                disabled={!!busy || !amount?.files}
                 onClick={() => ask({ clean: true })}
               >
                 <Trash2 />
                 清理临时文件
               </button>
             </div>
+            {byRoom && (
+              <section className="diskRooms">
+                <div className="diskLine">
+                  <input
+                    type="search"
+                    aria-label="搜索会话"
+                    placeholder="搜索会话、工作室或类型"
+                    value={query}
+                    onChange={(e) => search(e.target.value)}
+                  />
+                  <span>
+                    已选 {picked.length} / {rooms.length}
+                  </span>
+                  <button className="link" disabled={!picked.length} onClick={() => pick([])}>
+                    取消选择
+                  </button>
+                </div>
+                <div className="diskList">
+                  {visible.map(([id, r]) => (
+                    <label key={id}>
+                      <input
+                        type="checkbox"
+                        checked={picked.includes(id)}
+                        disabled={!r.eligible.files || !!busy}
+                        onChange={(e) =>
+                          pick(e.target.checked ? [...picked, id] : picked.filter((key) => key !== id))
+                        }
+                      />
+                      <div>
+                        <strong title={r.title}>{r.title}</strong>
+                        <small>
+                          {r.kind} · {r.studio}
+                        </small>
+                      </div>
+                      <div>
+                        {r.eligible.files ? describe(r.eligible) : '时段内无可清理文件'}
+                        <small>共 {size(r.total.bytes)}</small>
+                      </div>
+                    </label>
+                  ))}
+                  {!visible.length && <p>{query ? '没有匹配的会话' : '暂无会话缓存'}</p>}
+                </div>
+              </section>
+            )}
             <p className="diskCaption">
-              {stats ? '可清理 ' + describe(stats.eligible) + '。' : ''}
+              {amount ? '可清理 ' + describe(amount) + '。' : ''}
               仅清理预览和剪贴板临时副本，保留任务附件与群文件副本。
+              <br />
+              总占用已去重。清理大小按引用统计，共用文件在最后一个引用移除后才释放空间。
             </p>
             {result && (
               <p className="diskNote" role="status">

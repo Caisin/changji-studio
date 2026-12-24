@@ -23,7 +23,7 @@ import './attachment.css'
 
 type Props = {
   shared?: boolean
-  discussion?: { pid: string; task: string }
+  discussion?: { pid: string; task: string; caption: string }
   m: { from: string; id: string; file?: Entry }
   own: boolean
   toast: (s: string) => void
@@ -77,7 +77,12 @@ export function Attachment({ m, own, toast, shared, discussion }: Props) {
               : 'preview',
         {
           id: m.from,
-          ...(discussion && { ...discussion, comment: m.id }),
+          ...(discussion && {
+            pid: discussion.pid,
+            task: discussion.task,
+            ...(!download && { caption: discussion.caption }),
+            comment: m.id,
+          }),
           path: shared || discussion ? base : ['.chat', m.id, ...base],
           name: row.name,
           folder: row.folder,
@@ -178,7 +183,7 @@ function Directory({
     if (here) return
     command<Listing>(discussion ? 'task_comment_files' : shared && own ? 'list_own' : 'list', {
       id: m.from,
-      ...(discussion && { ...discussion, comment: m.id }),
+      ...(discussion && { pid: discussion.pid, task: discussion.task, comment: m.id }),
       path: shared || discussion ? path : ['.chat', m.id, ...path],
     })
       .then((result) => {
