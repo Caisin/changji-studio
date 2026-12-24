@@ -220,6 +220,27 @@ impl Access {
         }
         self.insert(&join_key, &pid, "", peer, name, 0)
     }
+    pub(super) fn discussion_members(
+        &self,
+        pid: &str,
+        cfg: &Settings,
+        participants: &HashSet<&str>,
+    ) -> Result<HashSet<String>> {
+        let mut ids = HashSet::new();
+        for pass in self
+            .passes
+            .values()
+            .filter(|p| !p.revoked && p.project == pid)
+        {
+            let mid = pass.member_id(cfg);
+            if !mid.is_empty()
+                && (participants.contains(mid) || self.rights(pid, &pass.device, mid)?.team)
+            {
+                ids.insert(mid.to_owned());
+            }
+        }
+        Ok(ids)
+    }
     pub(super) fn task_grants(&self, peer: &str, mid: &str) -> HashSet<&str> {
         self.passes
             .values()

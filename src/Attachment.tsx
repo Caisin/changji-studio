@@ -23,6 +23,7 @@ import './attachment.css'
 
 type Props = {
   shared?: boolean
+  discussion?: { pid: string; task: string }
   m: { from: string; id: string; file?: Entry }
   own: boolean
   toast: (s: string) => void
@@ -38,7 +39,7 @@ function icon(row: Entry) {
   if (/\.(md|txt|pdf|docx?|srt)$/i.test(row.name)) return <FileText color="#4982eb" />
   return <File />
 }
-export function Attachment({ m, own, toast, shared }: Props) {
+export function Attachment({ m, own, toast, shared, discussion }: Props) {
   const [busy, work] = useState(false)
   const [open, display] = useState(false)
   const file = m.file!
@@ -51,7 +52,7 @@ export function Attachment({ m, own, toast, shared }: Props) {
     open &&
     createPortal(
       <Directory
-        {...{ m, own, toast, busy, transfer, shared, status }}
+        {...{ m, own, toast, busy, transfer, shared, discussion, status }}
         close={() => {
           display(false)
           note('')
@@ -65,10 +66,19 @@ export function Attachment({ m, own, toast, shared }: Props) {
     note('')
     try {
       const ok = await command<{ source?: string } | null>(
-        own ? 'open_own' : download ? 'download' : 'preview',
+        discussion
+          ? download
+            ? 'task_comment_download'
+            : 'task_comment_preview'
+          : own
+            ? 'open_own'
+            : download
+              ? 'download'
+              : 'preview',
         {
           id: m.from,
-          path: shared ? base : ['.chat', m.id, ...base],
+          ...(discussion && { ...discussion, comment: m.id }),
+          path: shared || discussion ? base : ['.chat', m.id, ...base],
           name: row.name,
           folder: row.folder,
         },
@@ -136,6 +146,7 @@ function Directory({
   transfer,
   close,
   shared,
+  discussion,
   status,
 }: Props & {
   status: string
@@ -165,9 +176,10 @@ function Directory({
     if (el) el.scrollLeft = el.scrollWidth
     fail('')
     if (here) return
-    command<Listing>(shared && own ? 'list_own' : 'list', {
+    command<Listing>(discussion ? 'task_comment_files' : shared && own ? 'list_own' : 'list', {
       id: m.from,
-      path: shared ? path : ['.chat', m.id, ...path],
+      ...(discussion && { ...discussion, comment: m.id }),
+      path: shared || discussion ? path : ['.chat', m.id, ...path],
     })
       .then((result) => {
         if (stale) return
@@ -269,7 +281,13 @@ function Directory({
           <div>
             <b title={root.name}>{root.name}</b>
             <small>
-              {shared ? (own ? '我的共享' : '共享目录') : '会话目录 · ' + size(root.size)}
+              {discussion
+                ? '任务附件 · ' + size(root.size)
+                : shared
+                  ? own
+                    ? '我的共享'
+                    : '共享目录'
+                  : '会话目录 · ' + size(root.size)}
               {here?.source ? ' · ' + here.source : ''}
             </small>
           </div>

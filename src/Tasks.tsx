@@ -9,6 +9,7 @@ import './tasks.css'
 export function TaskCenter({
   db,
   admin,
+  discussion,
   create,
   manage,
   inspect,
@@ -17,6 +18,7 @@ export function TaskCenter({
 }: {
   db: DB
   admin: boolean
+  discussion: boolean
   create?: (pid: string) => void
   manage: () => void
   inspect: (t: Task) => void
@@ -158,7 +160,11 @@ export function TaskCenter({
                         <td>
                           <div className="workActions">
                             <button className="link" onClick={() => inspect(t)}>
-                              {admin && pendingReview(t) ? '验收任务' : '详情'}
+                              {admin && pendingReview(t)
+                                ? '验收任务'
+                                : discussion
+                                  ? '详情与讨论'
+                                  : '详情'}
                             </button>
                             {canSubmit(t) && (
                               <button className="lite" onClick={() => deliver(t)}>

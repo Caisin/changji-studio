@@ -1939,3 +1939,192 @@ fn task_alerts_only_follow_committed_role_changes() -> Result<()> {
     assert_eq!(pending()?, ["m2/负责人"]);
     Ok(())
 }
+
+#[test]
+fn task_discussion_mentions_replies_media_and_revocation() -> Result<()> {
+    let (home, mut store, mut db, _) = crate::tests::fixture()?;
+    db["projects"][0]["dir"] = json!("d0");
+    db["projects"][0]["stage"] = json!("active");
+    db["members"] =
+        json!([{"id":"m1","group":"a0","name":"夏雨"},{"id":"m2","group":"a0","name":"方舟"}]);
+    db["tasks"] = json!([{"id":"t1","assignee":"m1","pid":"p1","group":"a0","day":"2026-01-01","notes":"","done":false},{"id":"t2","assignee":"m2","pid":"p1","group":"a0","day":"2026-01-02","notes":"","done":false}]);
+    store.commit(db, None, None)?;
+    let rev = store.load()?.db["rev"].clone();
+    let host = node(home.path())?;
+    let dir = tempfile::tempdir()?;
+    let client = node(dir.path())?;
+    for n in [&host, &client] {
+        n.config.lock().unwrap().online = true;
+    }
+    host.config.lock().unwrap().save(Contact {
+        id: client.key.id.clone(),
+        alias: "小夏".into(),
+        member: "m1".into(),
+        access: 0,
+        inbox: false,
+    })?;
+    host.invite_action("add_members", &json!({"pid":"p1","members":["m1"]}))?;
+    chat_route(&client, &host)?;
+    chat_route(&host, &client)?;
+    host.beacon(Ipv4Addr::LOCALHOST, client.announcement(false)?.as_bytes())?;
+    let inbox = |n: &Arc<Lan>| n.action("chat_task_inbox", json!({}), vec![]);
+    let scope = json!({"id":host.key.id,"pid":"p1","task":"t1"});
+    let page = client.action("task_comments", scope.clone(), vec![])?;
+    assert_eq!(page["me"], "m1");
+    assert_eq!(page["canPost"], true);
+    assert_eq!(page["people"].as_array().unwrap().len(), 2);
+    let mut bad = scope.clone();
+    bad["task"] = json!("t2");
+    assert!(client.action("task_comments", bad, vec![]).is_err());
+    let mut draft = json!({"id":host.key.id,"pid":"p1","task":"t1","author":"m2","text":"请看素材","token":Uuid::new_v4().to_string(),"mentions":["m2"],"reply":""});
+    assert!(client
+        .action("task_comment_post", draft.clone(), vec![])
+        .is_err());
+    draft["mentions"] = json!([""]);
+    draft["attach"] = json!("folder");
+    let src = dir.path().join("素材");
+    fs::create_dir_all(src.join("一/空目录"))?;
+    let data = vec![27u8; wire::CHUNK * 2 + 1];
+    fs::write(src.join("一/图.png"), &data)?;
+    let post = || client.action("task_comment_post", draft.clone(), vec![src.clone()]);
+    let id = post()?["id"].clone();
+    assert_eq!(post()?["duplicate"], true);
+    host.deliver_alerts("")?;
+    let cards = inbox(&host)?;
+    assert_eq!(cards.as_array().unwrap().len(), 1);
+    assert_eq!(cards[0]["kind"], "mention");
+    assert_eq!(cards[0]["comment"], id);
+    let mut reply = json!({"id":"","pid":"p1","task":"t2","text":"收到","token":Uuid::new_v4().to_string(),"mentions":[],"reply":id});
+    assert!(host
+        .action("task_comment_post", reply.clone(), vec![])
+        .is_err());
+    reply["task"] = json!("t1");
+    let second = host.action("task_comment_post", reply.clone(), vec![])?;
+    host.deliver_alerts(&client.key.id)?;
+    assert_eq!(inbox(&client)?[0]["kind"], "reply");
+    assert_eq!(inbox(&client)?[0]["comment"], second["id"]);
+    let mut get = json!({"id":host.key.id,"pid":"p1","task":"t1","comment":id,"path":["素材","一"],"name":"图.png","folder":false});
+    let out = tempfile::tempdir()?;
+    let download =
+        |v: Value| client.action("task_comment_download", v, vec![out.path().to_path_buf()]);
+    assert_eq!(
+        client.action("task_comment_files", get.clone(), vec![])?["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    download(get.clone())?;
+    assert_eq!(fs::read(out.path().join("图.png"))?, data);
+    assert!(download(get.clone()).is_err());
+    get["path"] = json!(["素材", ".."]);
+    assert!(client
+        .action("task_comment_files", get.clone(), vec![])
+        .is_err());
+    get["path"] = json!([]);
+    get["name"] = json!("素材");
+    get["folder"] = json!(true);
+    download(get.clone())?;
+    assert!(out.path().join("素材/一/空目录").is_dir());
+    reply["token"] = json!(Uuid::new_v4().to_string());
+    reply["reply"] = json!("");
+    reply["attach"] = json!("file");
+    reply["text"] = json!("");
+    host.action("task_comment_post", reply, vec![src.join("一/图.png")])?;
+    host.deliver_alerts(&client.key.id)?;
+    assert_eq!(inbox(&client)?[0]["kind"], "comment");
+    let page = client.action("task_comments", scope.clone(), vec![])?;
+    assert_eq!(page["count"], 3);
+    assert_eq!(page["items"][0]["author"], "m1");
+    assert_eq!(page["items"][1]["quote"]["id"], id);
+    assert_eq!(store.load()?.db["rev"], rev);
+    let backup = tempfile::tempdir()?;
+    crate::write_snapshot(&store.load()?, backup.path(), Some(home.path()))?;
+    let target = tempfile::tempdir()?;
+    let copy = node(target.path())?;
+    copy.store.lock().unwrap().restore_checked(backup.path())?;
+    let local = json!({"id":"","pid":"p1","task":"t1","focus":id});
+    assert_eq!(
+        copy.action("task_comments", local, vec![])?["items"],
+        page["items"]
+    );
+    assert_eq!(
+        fs::read(
+            target
+                .path()
+                .join("任务讨论")
+                .join(id.as_str().unwrap())
+                .join("素材/一/图.png")
+        )?,
+        data
+    );
+    let rights =
+        client.action("shared_view", json!({"id":host.key.id}), vec![])?["rights"]["p1"].clone();
+    let mut readonly = rights.clone();
+    readonly["report"] = json!(false);
+    readonly["team"] = json!(true);
+    host.action(
+        "batch_rights",
+        json!({"member":"m1","projects":[{"id":"p1","before":rights}],"rights":readonly}),
+        vec![],
+    )?;
+    assert_eq!(
+        client.action("task_comments", scope.clone(), vec![])?["canPost"],
+        false
+    );
+    assert!(post().is_err());
+    let team = json!({"id":"","pid":"p1","task":"t2","text":"麻烦核对","token":Uuid::new_v4().to_string(),"mentions":["m1"]});
+    host.action("task_comment_post", team.clone(), vec![])?;
+    host.schedule_alerts();
+    for _ in 0..100 {
+        if inbox(&client)?[0]["kind"] == "mention" {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(inbox(&client)?[0]["task"], "t2");
+    assert_eq!(inbox(&client)?[0]["kind"], "mention");
+    host.action(
+        "batch_rights",
+        json!({"member":"m1","projects":[{"id":"p1","before":readonly}],"revoke":true}),
+        vec![],
+    )?;
+    let local = json!({"id":"","pid":"p1","task":"t1","focus":id});
+    assert_eq!(
+        host.action("task_comments", local.clone(), vec![])?["people"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    for i in 0..41 {
+        let post = json!({"id":"","pid":"p1","task":"t1","text":format!("第{i}条"),"token":Uuid::new_v4().to_string(),"mentions":[]});
+        host.action("task_comment_post", post, vec![])?;
+    }
+    let earlier = host.action("task_comments", local, vec![])?;
+    assert_eq!(earlier["offset"], 40);
+    assert_eq!(earlier["items"][0]["id"], id);
+    store.auto_backup(&store.load()?, true)?;
+    let recent = store.snapshots()?.remove(0);
+    let snapshot = home.path().join("自动备份").join(recent);
+    assert!(!snapshot.join("任务讨论").exists());
+    copy.store.lock().unwrap().restore_checked(&snapshot)?;
+    assert_eq!(
+        copy.action(
+            "task_comments",
+            json!({"id":"","pid":"p1","task":"t1"}),
+            vec![]
+        )?["count"],
+        44
+    );
+    assert!(client.action("task_comments", scope, vec![]).is_err());
+    let after = tempfile::tempdir()?;
+    assert!(client
+        .action(
+            "task_comment_download",
+            get,
+            vec![after.path().to_path_buf()]
+        )
+        .is_err());
+    Ok(())
+}

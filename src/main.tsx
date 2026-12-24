@@ -133,6 +133,7 @@ import { Chat, ChatNotice } from './Chat'
 import { MessageCircle } from 'lucide-react'
 import { Directory, Nearby, MemberPicker, available as availableDevices } from './Members'
 import { DiscoverButton } from './Lan'
+import { Discussion } from './Discussion'
 import { command, type TaskAlert } from './lanApi'
 import { TASK_ROOM, TaskPopup } from './TaskInbox'
 import { memberPages } from './workspaceAccess'
@@ -215,7 +216,7 @@ type Editor =
   | { type: 'week'; group: string; day: string }
   | { type: 'preview'; changes: Change[]; alerts: string[]; act: () => void; previous: Editor | null }
   | { type: 'removeMember'; id: string; target: string }
-  | { type: 'task'; t: Task; newStep?: boolean; create?: boolean }
+  | { type: 'task'; t: Task; newStep?: boolean; create?: boolean; alert?: TaskAlert }
   | { type: 'taskTypes'; names: string[] }
   | { type: 'deliverTask'; t: Task; text: string; location: string; attach: boolean }
   | { type: 'reviewTask'; t: Task; feedback: string }
@@ -679,6 +680,7 @@ function App({
       : null
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('dialog[open]')) return
         edit(null)
         setMenu('')
         setSearch('')
@@ -798,11 +800,16 @@ function App({
     }
     const t = db.tasks.find((row) => row.pid === target.pid && row.id === target.task)
     const p = find(target.pid)
-    if (!t || !p || p.stage === 'discard' || (remote && !shared.data?.mine.includes(t.id)))
+    if (
+      !t ||
+      !p ||
+      p.stage === 'discard' ||
+      (remote && !shared.data?.mine.includes(t.id) && !(target.comment && can(t.pid, 'team')))
+    )
       return fail('任务已移除、转交或不再有访问权限')
     consume()
-    inspectTask(t)
-    if (target.unread)
+    edit({ type: 'task', t: { ...t }, alert: target })
+    if (target.unread && !target.comment)
       void command('chat_task_read', { seq: target.seq })
         .then(lan.refresh)
         .catch(() => toast('任务已打开，未能保存已读状态'))
@@ -1968,9 +1975,16 @@ function App({
       wide = false,
       extra?: ReactNode,
     ) {
+      const talk =
+        native &&
+        !example &&
+        ((e.type === 'task' && !e.newStep) || e.type === 'reviewTask' || e.type === 'deliverTask') &&
+        e.t.group !== 's'
+          ? e.t
+          : undefined
       return (
         <div
-          className="shade"
+          className={talk ? 'shade withDiscussion' : 'shade'}
           onMouseDown={(ev) => {
             if (ev.target === ev.currentTarget) edit(null)
           }}
@@ -2020,6 +2034,17 @@ function App({
               )}
             </footer>
           </form>
+          {talk && (
+            <Discussion
+              key={talk.id}
+              task={talk.id}
+              pid={talk.pid}
+              host={remote?.id || ''}
+              alert={e.type === 'task' ? e.alert : undefined}
+              toast={toast}
+              refresh={lan.refresh}
+            />
+          )}
         </div>
       )
     }
@@ -3414,6 +3439,7 @@ function App({
                   lan={lan}
                   toast={toast}
                   submitTask={deliverTask}
+                  discuss={inspectTask}
                   memberView={page}
                   setMemberView={go}
                   current={remote.id}
@@ -3492,6 +3518,7 @@ function App({
                 admin={!remote}
                 manage={() => edit({ type: 'taskTypes', names: [...catalog(db)] })}
                 create={!remote || assignable.length ? assignTask : undefined}
+                discussion={native && !example}
                 inspect={inspectTask}
                 deliver={deliverTask}
                 canSubmit={maySubmit}

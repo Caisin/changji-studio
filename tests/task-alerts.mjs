@@ -117,6 +117,39 @@ try {
       unread: 0,
       chatRevision: 1,
     }
+    const admin = { id: '', name: '管理员' }
+    const member = { id: 'm1', name: '方舟' }
+    const folder = { name: '第三集分镜参考', folder: true, size: 4382912, time: now }
+    const file = { name: '场次核对表.xlsx', folder: false, size: 58726, time: now }
+    const comments = [
+      {
+        id: 'c1',
+        name: '方舟',
+        author: 'm1',
+        time: now - 1560000,
+        text: '第三集第 12 场和第 13 场的时间有出入，按哪一版调整？',
+        mentions: [],
+      },
+      {
+        id: 'c2',
+        name: '管理员',
+        author: '',
+        time: now - 720000,
+        text: '按昨晚的分镜调整，雨夜戏放在第 13 场。',
+        mentions: [member],
+        quote: { id: 'c1', name: '方舟', text: '第三集第 12 场和第 13 场的时间有出入…' },
+        file: folder,
+      },
+      {
+        id: 'c3',
+        name: '方舟',
+        author: 'm1',
+        time: now - 240000,
+        text: '已更新表格，标黄的两处请再确认。',
+        mentions: [],
+        file,
+      },
+    ]
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback: (cb) => cb,
@@ -128,6 +161,44 @@ try {
         }
         if (cmd !== 'network') return 1
         switch (op) {
+          case 'task_comments':
+            if (payload.id && payload.id !== host) throw Error('讨论所在工作室错误')
+            if (payload.focus && !comments.some((c) => c.id === payload.focus)) throw Error('评论已失效')
+            return structuredClone({
+              count: comments.length,
+              offset: 0,
+              items: payload.id ? comments : [],
+              people: [admin, member],
+              me: payload.id ? 'm1' : '',
+              canPost: !window.readOnly,
+            })
+          case 'task_comment_post': {
+            window.post = payload
+            const id = 'c' + (comments.length + 1)
+            comments.push({
+              id,
+              time: Date.now(),
+              author: 'm1',
+              name: '方舟',
+              text: payload.text,
+              mentions: payload.mentions.map(() => admin),
+              quote: comments.find((c) => c.id === payload.reply),
+              file: payload.attach === 'folder' ? folder : payload.attach ? file : undefined,
+            })
+            return { id }
+          }
+          case 'task_comment_files':
+            if (
+              payload.task !== 't1' ||
+              payload.id !== host ||
+              payload.comment !== 'c2' ||
+              payload.path[0] !== folder.name
+            )
+              throw Error('未按评论读取附件')
+            return { rows: [file] }
+          case 'task_comment_download':
+            window.download = payload
+            return { ok: true }
           case 'status':
             return structuredClone({
               ...status,
@@ -221,6 +292,75 @@ try {
     .getByRole('dialog')
     .getByText(/海岸来信.*核对第 3 集场次/)
     .waitFor()
+  await p.keyboard.press('Escape')
+  await p.setViewportSize({ width: 1200, height: 812 })
+  await p.evaluate(() =>
+    window.cards.unshift({
+      ...window.cards[0],
+      seq: 6,
+      unread: true,
+      kind: 'mention',
+      comment: 'c2',
+      detail: '管理员 · 按昨晚的分镜调整',
+    }),
+  )
+  await p.locator('.taskAlert[data-kind=mention]').click()
+  const talk = p.locator('.discussion')
+  await talk
+    .locator('article[data-focus=true]')
+    .getByText(/按昨晚的分镜调整/)
+    .waitFor()
+  await p.waitForFunction(() => !window.cards[0].unread)
+  await p.screenshot({ path: '.evidence/task-comments.png' })
+  await talk.getByTitle('打开 第三集分镜参考').click()
+  const folder = p.locator('dialog.folderDialog')
+  await folder.getByText('场次核对表.xlsx').waitFor()
+  await folder.getByText('下载当前目录').click()
+  await p.waitForFunction(() => window.download?.comment === 'c2' && window.download.folder === true)
+  await p.keyboard.press('Escape')
+  await folder.waitFor({ state: 'hidden' })
+  await talk.getByTitle('定位原评论').click()
+  await talk.locator('article[data-focus=true][data-id=c1]').waitFor()
+  await talk.getByTitle('回复 管理员').click()
+  const body = talk.getByLabel('评论内容')
+  await body.press('@')
+  await talk.getByLabel('搜索可提及成员').fill('管')
+  await talk.getByRole('button', { name: '管理员', exact: true }).click()
+  await body.fill('请确认新场次')
+  await click('发送回复')
+  await talk
+    .locator('article[data-focus=true]')
+    .getByText(/请确认新场次/)
+    .waitFor()
+  assert.deepEqual(await p.evaluate(() => [window.post.reply, window.post.mentions, window.post.task]), [
+    'c2',
+    [''],
+    't1',
+  ])
+  await click('发送文件')
+  await p.waitForFunction(() => window.post.attach === 'file')
+  await click('发送目录')
+  await p.waitForFunction(() => window.post.attach === 'folder')
+  await p.evaluate(() => {
+    window.readOnly = true
+  })
+  await talk.getByTitle('刷新讨论').click()
+  await talk.getByText(/只读权限/).waitFor()
+  assert.equal(await body.count(), 0)
+  await p.keyboard.press('Escape')
+  await p.evaluate(() =>
+    window.cards.unshift({
+      ...window.cards[0],
+      seq: 7,
+      unread: true,
+      kind: 'reply',
+      comment: 'expired',
+    }),
+  )
+  await p.locator('.taskAlert[data-kind=reply]').click()
+  await talk.getByText(/评论已失效/).waitFor()
+  assert.equal(await p.evaluate(() => window.cards[0].unread), true)
+  console.log('任务评论、回复、提及、附件目录、只读与消息定位通过')
   assert.deepEqual(errors, [])
   console.log('任务通知、跨工作室同编号跳转、验收、重提、撤权拦截和未读筛选通过')
 } catch (e) {

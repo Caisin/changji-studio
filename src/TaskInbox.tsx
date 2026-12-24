@@ -7,7 +7,15 @@ import './taskInbox.css'
 export const TASK_ROOM = 'task-notifications'
 type Summary = NonNullable<Status['taskInbox']>
 type Open = (item: TaskAlert) => void
-const labels = { assigned: '新任务', submitted: '提交验收', approved: '验收通过', returned: '退回修改' }
+const labels = {
+  assigned: '新任务',
+  submitted: '提交验收',
+  approved: '验收通过',
+  returned: '退回修改',
+  comment: '新评论',
+  mention: '有人 @ 你',
+  reply: '回复了你',
+}
 const stamp = (time: number) =>
   new Date(time).toLocaleString('zh-CN', {
     month: '2-digit',
@@ -32,7 +40,7 @@ export function TaskRoom({
       <span>
         <b>任务通知</b>
         <small>
-          {feed.last ? labels[feed.last.kind] + ' · ' + feed.last.title : '派单、提交与验收提醒'}
+          {feed.last ? labels[feed.last.kind] + ' · ' + feed.last.title : '派单、提交、验收与讨论提醒'}
         </small>
       </span>
       <div className="roomMeta">
@@ -137,7 +145,7 @@ export function TaskInbox({
               ? '未找到匹配的通知'
               : unread
                 ? '没有未读任务通知'
-                : '暂无任务通知，派单、提交和验收消息会显示在这里。'}
+                : '暂无任务通知，派单、提交、验收和讨论消息会显示在这里。'}
           </p>
         ) : (
           rows.slice(0, 50).map((item) => (
@@ -165,13 +173,16 @@ export function TaskInbox({
                       assigned: '你的分工',
                       approved: '验收意见',
                       returned: '修改意见',
+                      comment: '评论',
+                      mention: '评论',
+                      reply: '回复',
                     }[item.kind]
                   }{' '}
                   · {item.detail}
                 </span>
               )}
               <span className="alertAction">
-                {item.kind === 'submitted' ? '查看并验收' : '查看任务'}
+                {item.comment ? '查看讨论' : item.kind === 'submitted' ? '查看并验收' : '查看任务'}
                 <ChevronRight />
               </span>
             </button>

@@ -11,7 +11,8 @@ export type TaskAlert = {
   project: string
   time: number
   detail: string
-  kind: 'assigned' | 'submitted' | 'approved' | 'returned'
+  kind: 'assigned' | 'submitted' | 'approved' | 'returned' | 'comment' | 'mention' | 'reply'
+  comment?: string
   seq: number
   unread: boolean
 }

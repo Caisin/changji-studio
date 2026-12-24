@@ -24,6 +24,16 @@ fn products(db: &Value) -> Result<HashMap<String, PathBuf>> {
     Ok(result)
 }
 pub fn copy_products(db: &Value, from: &Path, to: &Path) -> Result<()> {
+    for (path, dir) in lan::discussion::backup_paths(from, db)? {
+        let dst = resolve(to, &path)?;
+        if dir {
+            fs::create_dir_all(&dst)?;
+        } else {
+            let src = resolve(from, &path)?;
+            transfer(&src, &dst)?;
+            ensure!(fingerprint(&src)? == fingerprint(&dst)?, "评论附件校验失败");
+        }
+    }
     for path in products(db)?.values() {
         let src = resolve(from, path)?;
         let dst = resolve(to, path)?;
@@ -39,6 +49,17 @@ fn checks(folder: &Path, state: &State) -> Result<HashMap<String, String>> {
     }
     for (id, path) in products(&state.db)? {
         sums.insert(id, fingerprint(&resolve(folder, &path)?)?);
+    }
+    for (path, dir) in lan::discussion::backup_paths(folder, &state.db)? {
+        let key = format!("@comment-{}", path.to_string_lossy().replace('\\', "/"));
+        sums.insert(
+            key,
+            if dir {
+                "dir".to_string()
+            } else {
+                fingerprint(&resolve(folder, &path)?)?
+            },
+        );
     }
     sums.insert("@manifest".into(), fingerprint(&folder.join(MANIFEST))?);
     Ok(sums)
@@ -111,7 +132,12 @@ impl Store {
         }
         fs::create_dir_all(&base)?;
         let staged = tempfile::tempdir_in(&base)?;
-        snapshot(state, staged.path())?;
+        let mut copy = State {
+            root: state.root.clone(),
+            db: state.db.clone(),
+        };
+        lan::discussion::backup(&self.home, &mut copy.db)?;
+        snapshot(&copy, staged.path())?;
         let name = format!(
             "快照-{}-{}",
             chrono::Local::now().format("%Y%m%d-%H%M%S-%f"),
@@ -137,6 +163,7 @@ impl Store {
         copy_products(&state.db, folder, &self.home)?;
         state.db.as_object_mut().unwrap().remove("backupProducts");
         state.db.as_object_mut().unwrap().remove("backupChecks");
+        let comments = state.db.as_object_mut().unwrap().remove("backupComments");
         let previous = self.load().ok();
         state.db["rev"] = json!(
             previous
@@ -157,6 +184,9 @@ impl Store {
         state.root = self.home.join(format!("恢复-{}", stamp()));
         let staged = temp.path().join("restored.sqlite3");
         storage::save(&staged, &state, 0)?;
+        if let Some(rows) = comments {
+            lan::discussion::restore(&staged, &rows)?;
+        }
         let live = self.path();
         let isolated = self.home.join(format!("恢复前-{}", stamp()));
         fs::create_dir(&isolated)?;

@@ -66,13 +66,14 @@ impl Lan {
     pub(super) fn hello(&self, ip: Ipv4Addr, expected: Option<&str>) -> Result<Value> {
         let mut ch = self.connect(ip, expected)?;
         ch.send(
-            json!({"op":"hello","chat":2,"taskAlerts":1,"sender":self.config.lock().unwrap().name}),
+            json!({"op":"hello","chat":2,"taskAlerts":1,"comments":1,"sender":self.config.lock().unwrap().name}),
         )?;
         let mut response = ch.recv()?;
         self.remember(ip, &ch.peer, text(&response, "name")?)?;
         if let Some(s) = self.peers.lock().unwrap().get_mut(&ch.peer) {
             s.modern = response["chat"] == 2;
             s.task_alerts = response["taskAlerts"] == 1;
+            s.comments = response["comments"] == 1;
         }
         if response["tasks"] == true {
             self.access.lock().unwrap().remember_host(
@@ -183,6 +184,11 @@ impl Lan {
         let id = v["id"].as_str().unwrap_or("");
         match op {
             "status" => return Ok(self.status()),
+            "task_comments"
+            | "task_comment_post"
+            | "task_comment_files"
+            | "task_comment_download"
+            | "task_comment_preview" => return self.discussion_action(op, v, &chosen),
             "task_submit" => return self.send_delivery(&v, &chosen),
             "task_reveal" => return self.reveal_delivery(&v),
             op if op.starts_with("chat_") => return self.chat_action(op, &v, &chosen),
@@ -464,6 +470,16 @@ pub async fn network(
                 .pick_files()
                 .await
         }
+        "task_comment_post" if payload["attach"] == "file" => rfd::AsyncFileDialog::new()
+            .set_title("选择文件并发送到任务讨论")
+            .pick_file()
+            .await
+            .map(|p| vec![p]),
+        "task_comment_post" if payload["attach"] == "folder" => rfd::AsyncFileDialog::new()
+            .set_title("选择目录并发送到任务讨论")
+            .pick_folder()
+            .await
+            .map(|p| vec![p]),
         "task_submit" if payload["attach"] == true => rfd::AsyncFileDialog::new()
             .set_title("选择一个成果文件并提交任务")
             .pick_file()
@@ -479,7 +495,7 @@ pub async fn network(
             .pick_folder()
             .await
             .map(|v| vec![v]),
-        "download" => rfd::AsyncFileDialog::new()
+        "download" | "task_comment_download" => rfd::AsyncFileDialog::new()
             .set_title("选择保存目录")
             .pick_folder()
             .await

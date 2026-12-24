@@ -14,6 +14,8 @@ struct Alert {
     title: String,
     project: String,
     detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comment: Option<String>,
 }
 
 impl Lan {
@@ -27,9 +29,22 @@ impl Lan {
                     && e.time > 0
                     && matches!(
                         e.kind.as_str(),
-                        "assigned" | "approved" | "returned" | "submitted"
+                        "assigned"
+                            | "approved"
+                            | "returned"
+                            | "submitted"
+                            | "comment"
+                            | "reply"
+                            | "mention"
                     )
-                    && (e.kind == "submitted") == host.is_empty()
+                    && match e.kind.as_str() {
+                        "submitted" => host.is_empty(),
+                        "comment" | "reply" | "mention" => e
+                            .comment
+                            .as_deref()
+                            .is_some_and(|c| Uuid::parse_str(c).is_ok()),
+                        _ => !host.is_empty(),
+                    }
                     && !e.task.is_empty()
                     && !e.pid.is_empty()
                     && e.task.len() <= 512
@@ -120,14 +135,27 @@ impl Lan {
             access.sync_studio(&store.load()?.db, Some(mid))?;
         }
         let allowed = access.task_grants(peer, mid);
+        let supports_comments = peer.is_empty()
+            || self
+                .peers
+                .lock()
+                .unwrap()
+                .get(peer)
+                .is_some_and(|p| p.comments);
         let mut batch = Vec::new();
         while let Some(row) = next {
-            if peer.is_empty()
-                || (allowed.contains(row.get_ref(1)?.as_str()?)
-                    && task_events::participants(&serde_json::from_str(row.get_ref(2)?.as_str()?)?)
-                        .contains(mid))
+            let pid = row.get_ref(1)?.as_str()?;
+            let item: Alert = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+            if (item.comment.is_none() || supports_comments)
+                && (peer.is_empty()
+                    || (allowed.contains(pid)
+                        && (task_events::participants(&serde_json::from_str(
+                            row.get_ref(2)?.as_str()?,
+                        )?)
+                        .contains(mid)
+                            || (item.comment.is_some() && access.rights(pid, peer, mid)?.team))))
             {
-                batch.push(serde_json::from_str(row.get_ref(0)?.as_str()?)?);
+                batch.push(item);
                 if batch.len() >= BATCH {
                     break;
                 }

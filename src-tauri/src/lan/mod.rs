@@ -14,6 +14,7 @@ mod chat;
 pub mod client;
 mod config;
 pub(crate) mod delivery;
+pub(crate) mod discussion;
 mod files;
 pub(crate) use files::name as file_name;
 mod hub;
@@ -27,6 +28,7 @@ pub use tray::{close, refresh, reveal, setup};
 const PORT: u16 = 46271;
 const TTL: u64 = 14;
 struct Seen {
+    comments: bool,
     task_alerts: bool,
     modern: bool,
     ip: Ipv4Addr,
@@ -169,11 +171,13 @@ impl Lan {
             seen.retain(|_, v| v.at.elapsed().as_secs() < TTL);
             ensure!(seen.len() < 1024, "局域网设备列表已满");
         }
+        let comments = seen.get(id).is_some_and(|s| s.comments);
         let task_alerts = seen.get(id).is_some_and(|s| s.task_alerts);
         let modern = seen.get(id).is_some_and(|s| s.modern);
         seen.insert(
             id.into(),
             Seen {
+                comments,
                 task_alerts,
                 modern,
                 ip,
@@ -221,7 +225,7 @@ impl Lan {
         let cfg = self.config.lock().unwrap();
         ensure!(cfg.online, "请先上线再发现成员");
         Ok(
-            json!({"protocol":"changji-1","chat":2,"taskAlerts":1,"id":self.key.id,"name":cfg.name,"discover":discover,"routed":routed})
+            json!({"protocol":"changji-1","chat":2,"taskAlerts":1,"comments":1,"id":self.key.id,"name":cfg.name,"discover":discover,"routed":routed})
                 .to_string(),
         )
     }
@@ -248,6 +252,7 @@ impl Lan {
         if let Some(s) = self.peers.lock().unwrap().get_mut(id) {
             s.modern = v["chat"] == 2;
             s.task_alerts = v["taskAlerts"] == 1;
+            s.comments = v["comments"] == 1;
         }
         if v["routed"] == true {
             self.remember_route(id);
@@ -267,6 +272,7 @@ impl Lan {
             if let Some(s) = self.peers.lock().unwrap().get_mut(&peer) {
                 s.modern = req["chat"] == 2;
                 s.task_alerts = req["taskAlerts"] == 1;
+                s.comments = req["comments"] == 1;
             }
             let access = self.access.lock().unwrap();
             let cfg = self.config.lock().unwrap();
@@ -282,10 +288,16 @@ impl Lan {
                 Some(c) => self.viewer(c)?.root(),
                 None => 0,
             };
-            return ch.send(json!({"chat":2,"taskAlerts":1,"studio":self.studio_label(&name),"name":name,"access":level,"inbox":inbox,"tasks":has}));
+            return ch.send(json!({"chat":2,"taskAlerts":1,"comments":1,"studio":self.studio_label(&name),"name":name,"access":level,"inbox":inbox,"tasks":has}));
         }
         if matches!(op, "chat" | "chat_batch" | "chat_offer" | "chat_receipt") {
             return ch.send(self.receive_chat(&peer, &req)?);
+        }
+        if matches!(
+            op,
+            "task_comments" | "task_comment_post" | "task_comment_files" | "task_comment_get"
+        ) {
+            return self.serve_discussion(ch, &req, epoch);
         }
         if op == "task_alerts" {
             return ch.send(self.receive_task_alerts(&peer, ip, &req, epoch)?);

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 pub(in crate::lan) struct Rights {
     pub report: bool,
     details: bool,
-    team: bool,
+    pub team: bool,
     edit: bool,
     assign: bool,
     deliver: bool,
@@ -144,6 +144,13 @@ impl Access {
 
     // Materialize the studio template as ordinary project permissions. A revoked
     // roster entry is an explicit exception, including after reopening the DB.
+    pub(in crate::lan) fn has_defaults(&self) -> Result<bool> {
+        Ok(self
+            .rules
+            .query_row("SELECT EXISTS(SELECT 1 FROM studio_defaults)", [], |row| {
+                row.get(0)
+            })?)
+    }
     pub(in crate::lan) fn sync_studio(&mut self, db: &Value, only: Option<&str>) -> Result<()> {
         let defaults = {
             let mut stmt = self.rules.prepare(
@@ -366,7 +373,7 @@ impl Access {
         Ok(json!(current))
     }
 
-    pub(super) fn rights(&self, pid: &str, device: &str, mid: &str) -> Result<Rights> {
+    pub(in crate::lan) fn rights(&self, pid: &str, device: &str, mid: &str) -> Result<Rights> {
         let stored: Option<String> = self
             .rules
             .query_row(

@@ -273,6 +273,16 @@ try {
             return structuredClone(shared)
           case 'shared_export':
             return { ...shared, db: { ...shared.db, projects: [shared.db.projects[0]] } }
+          case 'task_comments':
+            if (!window.discussionAvailable) return { count: 1 }
+            return {
+              me: 'm1',
+              people: [{ id: '', name: '管理员' }],
+              canPost: true,
+              items: [],
+              count: 0,
+              offset: 0,
+            }
           case 'task_submit':
             if (payload.rev !== shared.rev || payload.task !== 'r1') throw Error('无权提交')
             shared.db.tasks[0].submission = {
@@ -765,12 +775,24 @@ try {
   assert.equal(report.payload.tasks[0].done, false)
   assert.equal(report.payload.rev, 'v1')
   await p.locator('.lanTask').getByText('提交任务', { exact: true }).click()
+  await p
+    .locator('.discussion')
+    .getByText(/主机已升级/)
+    .waitFor()
+  await p.evaluate(() => {
+    window.discussionAvailable = true
+  })
+  await p.locator('.discussion').getByText('重试').click()
+  await p.getByLabel('评论内容').fill('保留这条评论草稿')
   await p.getByLabel('提交说明').fill('交付第一版')
   await p.getByLabel('成果链接或共享路径').fill('共享目录/第一版')
   await click('提交验收')
   await p.locator('.lanTask .workState').filter({ hasText: '待验收' }).waitFor()
   assert.equal(await p.locator('.lanTask').getByText('提交任务', { exact: true }).count(), 0)
   assert.equal(await p.evaluate(() => window.testShared.db.tasks[0].submission.text), '交付第一版')
+  await p.locator('.lanTask').getByText('讨论', { exact: true }).click()
+  assert.equal(await p.getByLabel('评论内容').inputValue(), '保留这条评论草稿')
+  await p.keyboard.press('Escape')
   await p.evaluate(() => {
     window.testShared.db.tasks[0].submission.feedback = '请改镜头'
     window.testShared.rev += 'x'

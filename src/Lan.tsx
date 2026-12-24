@@ -903,10 +903,12 @@ function PersonalTasks({
   shared,
   toast,
   submitTask,
+  discuss,
 }: {
   shared: SharedWorkspace
   toast: PageProps['toast']
   submitTask: (t: Task) => void
+  discuss: (t: Task) => void
 }) {
   const [focus, focusProject] = useState('')
   const [busy, working] = useState(false)
@@ -1040,6 +1042,15 @@ function PersonalTasks({
               <span className="workState" data-state={statusOf(t)}>
                 {statusOf(t)}
               </span>
+              <button
+                className="lite"
+                onClick={() => {
+                  const task = view.db.tasks.find((row) => row.id === t.id)
+                  if (task) discuss(task)
+                }}
+              >
+                讨论
+              </button>
               {t.report === false ? (
                 <small>只读</small>
               ) : (
@@ -1483,6 +1494,7 @@ export function ProjectInvite({
 export function MemberPanel({
   shared,
   submitTask,
+  discuss,
   lan,
   toast,
   current,
@@ -1492,6 +1504,7 @@ export function MemberPanel({
 }: {
   shared: SharedWorkspace
   submitTask: (t: Task) => void
+  discuss: (t: Task) => void
   current: string
   select: (id: string) => void
   memberView: 'mine' | 'invite' | 'files'
@@ -1632,7 +1645,7 @@ export function MemberPanel({
           {(err || lan.error) && <p className="lanErr">{err || lan.error}</p>}
           <div className="card lanPad lanDetail">
             {active ? (
-              <PersonalTasks shared={shared} toast={toast} submitTask={submitTask} />
+              <PersonalTasks shared={shared} toast={toast} submitTask={submitTask} discuss={discuss} />
             ) : (
               <div className="lanEmpty">
                 <Network />

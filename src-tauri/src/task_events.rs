@@ -29,7 +29,7 @@ fn pending(t: &Value) -> bool {
 fn short(s: &str) -> String {
     s.chars().take(160).collect()
 }
-pub fn record(tx: &Transaction<'_>, old: &Value, db: &Value) -> Result<()> {
+pub fn schema(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS task_events(
       seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, recipient TEXT NOT NULL,
       task TEXT NOT NULL, project TEXT NOT NULL, payload TEXT NOT NULL);
@@ -37,6 +37,24 @@ pub fn record(tx: &Transaction<'_>, old: &Value, db: &Value) -> Result<()> {
       CREATE INDEX IF NOT EXISTS task_history ON task_events(task);
       CREATE TABLE IF NOT EXISTS task_ack(event TEXT NOT NULL REFERENCES task_events(id) ON DELETE CASCADE,
         device TEXT NOT NULL, PRIMARY KEY(event,device));")?;
+    Ok(())
+}
+pub fn title(t: &Value) -> String {
+    let kind = t["taskType"].as_str().unwrap_or(
+        if t["group"].as_str().is_some_and(|g| g.starts_with('a')) {
+            "资产"
+        } else {
+            "剪辑"
+        },
+    );
+    t["step"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(short)
+        .unwrap_or_else(|| format!("{kind}任务"))
+}
+pub fn record(tx: &Transaction<'_>, old: &Value, db: &Value) -> Result<()> {
+    schema(tx)?;
     if old["tasks"] == db["tasks"] {
         return Ok(());
     }
@@ -75,18 +93,7 @@ pub fn record(tx: &Transaction<'_>, old: &Value, db: &Value) -> Result<()> {
             )?;
         }
         let role_changed = |member: &str| (prev["assignee"] == member) != (t["assignee"] == member);
-        let kind = t["taskType"]
-            .as_str()
-            .unwrap_or(if text(t, "group")?.starts_with('a') {
-                "资产"
-            } else {
-                "剪辑"
-            });
-        let title = t["step"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(short)
-            .unwrap_or_else(|| format!("{kind}任务"));
+        let title = title(t);
         let mut emit = |event: &str, recipient: &str, detail: &str| -> Result<()> {
             let id = Uuid::new_v4().to_string();
             let payload = json!({"id":id,"kind":event,"time":now,"pid":pid,"task":task,"title":title,"project":short(text(project,"title")?),"detail":short(detail)});
@@ -127,7 +134,11 @@ pub fn record(tx: &Transaction<'_>, old: &Value, db: &Value) -> Result<()> {
             }
         }
     }
+    let comments = !previous.is_empty() && tx.table_exists(None, "task_comments")?;
     for id in previous.keys() {
+        if comments {
+            tx.execute("DELETE FROM task_comments WHERE task=?", [id.as_str()])?;
+        }
         tx.execute("DELETE FROM task_events WHERE task=?", [id.as_str()])?;
     }
     Ok(())

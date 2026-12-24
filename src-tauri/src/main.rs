@@ -198,6 +198,7 @@ fn write_snapshot(state: &State, dest: &Path, product_home: Option<&Path>) -> Re
     // Manual transfers include current media. Automatic snapshots share the
     // host's immutable product files rather than copying large videos each time.
     if let Some(home) = product_home {
+        lan::discussion::backup(home, &mut copy.db)?;
         copy.db["backupProducts"] = json!(true);
         recovery::copy_products(&copy.db, home, dest)?;
     }
