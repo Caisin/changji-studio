@@ -64,6 +64,7 @@ pub fn setup(app: &mut tauri::App) -> Result<()> {
             .spawn(move || {
                 use tauri_plugin_notification::NotificationExt;
                 let mut revisions = HashMap::new();
+                let mut task_seen = HashMap::new();
                 let mut notified = HashMap::new();
                 while let Some(hub) = hub.upgrade() {
                     thread::sleep(Duration::from_secs(2));
@@ -74,6 +75,9 @@ pub fn setup(app: &mut tauri::App) -> Result<()> {
                     let mut priority = 0;
                     let mut fresh = false;
                     let studios = hub.snapshot();
+                    for net in &studios {
+                        net.schedule_alerts();
+                    }
                     if studios
                         .iter()
                         .all(|n| revisions.get(&n.key.id) == Some(&n.chat_revision.load(SeqCst)))
@@ -83,7 +87,16 @@ pub fn setup(app: &mut tauri::App) -> Result<()> {
                     for net in studios {
                         revisions.insert(net.key.id.clone(), net.chat_revision.load(SeqCst));
                         let (count, _) = net.chat_counts();
-                        total += count;
+                        let tasks = net.alert_summary();
+                        total += count + tasks["unread"].as_i64().unwrap_or_default();
+                        let latest = tasks["latest"].as_i64().unwrap_or_default();
+                        let seen = task_seen.entry(net.key.id.clone()).or_insert(0);
+                        if latest > *seen {
+                            *seen = latest;
+                            fresh = true;
+                            priority = priority.max(3);
+                        }
+
                         if count == 0 {
                             continue;
                         }
@@ -106,6 +119,7 @@ pub fn setup(app: &mut tauri::App) -> Result<()> {
                         continue;
                     }
                     let title = match priority {
+                        3 => "场记统筹 · 任务通知",
                         2 => "有人给你发了钉提醒",
                         1 => "有人在会话中 @ 你",
                         _ => "场记统筹 · 新消息",

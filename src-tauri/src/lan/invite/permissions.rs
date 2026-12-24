@@ -144,7 +144,7 @@ impl Access {
 
     // Materialize the studio template as ordinary project permissions. A revoked
     // roster entry is an explicit exception, including after reopening the DB.
-    pub(super) fn sync_studio(&mut self, db: &Value, only: Option<&str>) -> Result<()> {
+    pub(in crate::lan) fn sync_studio(&mut self, db: &Value, only: Option<&str>) -> Result<()> {
         let defaults = {
             let mut stmt = self.rules.prepare(
                 "SELECT member,rights FROM studio_defaults WHERE ?1 IS NULL OR member=?1",

@@ -1,0 +1,132 @@
+.rooms .taskRoom i {
+  color: #fff;
+  background: #6354df;
+}
+.taskInbox {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+  background: #f6f7fb;
+}
+.taskInbox .threadTop {
+  background: white;
+  gap: 10px;
+  padding: 0 20px;
+  height: 53px;
+}
+.taskInbox small,
+.taskAlert small,
+.alertList > p {
+  color: #78829b;
+  font-size: 12px;
+}
+.taskSearch,
+.taskSearch label,
+.alertHeading,
+.alertAction {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.taskSearch {
+  padding: 14px 18px;
+}
+.taskSearch label {
+  padding: 0 12px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: #939bb1;
+  flex: 1;
+}
+.taskSearch label input {
+  border: 0;
+  box-shadow: none;
+  padding-left: 0;
+}
+.taskSearch button[aria-pressed='true'] {
+  background: #eeeaff;
+  color: var(--purple);
+}
+.alertList {
+  overflow: auto;
+  min-height: 0;
+  padding: 0 18px 12px;
+}
+.taskAlert {
+  display: grid;
+  width: 100%;
+  text-align: left;
+  justify-content: stretch;
+  background: white;
+  border: 1px solid #e4e7f1;
+  border-radius: 12px;
+  padding: 15px 18px;
+  gap: 7px;
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+.taskAlert:hover {
+  border-color: #bcb7ef;
+  box-shadow: 0 3px 12px #3639710d;
+}
+.taskAlert b {
+  font-size: 15px;
+}
+.alertHeading strong {
+  font-size: 12px;
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: #edeaff;
+  color: #6552cc;
+}
+.taskAlert[data-kind='returned'] strong {
+  color: #b55022;
+  background: #fff0df;
+}
+.taskAlert[data-kind='approved'] strong {
+  color: #138262;
+  background: #e6f8f0;
+}
+.taskAlert[data-kind='submitted'] strong {
+  color: #306ac3;
+  background: #e9f2ff;
+}
+.alertHeading small {
+  margin-left: auto;
+}
+.alertHeading i {
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  background: #e95665;
+}
+.alertDetail {
+  color: #454e64;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  font-size: 13px;
+}
+.alertAction {
+  justify-content: flex-end;
+  color: var(--purple);
+  font-size: 13px;
+  gap: 3px;
+}
+.alertAction svg {
+  width: 15px;
+}
+.taskPopup button span {
+  max-width: 265px;
+}
+.taskPopup b,
+.taskPopup small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.noticeChat:not(.taskPopup) + .taskPopup {
+  bottom: 106px;
+}

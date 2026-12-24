@@ -160,6 +160,9 @@ fn sync_rows(tx: &rusqlite::Transaction<'_>, name: &str, list: &Value) -> Result
 }
 
 pub fn save(path: &Path, state: &State, previous: u64) -> Result<()> {
+    save_changes(path, state, previous, None)
+}
+pub fn save_changes(path: &Path, state: &State, previous: u64, old: Option<&Value>) -> Result<()> {
     let fresh = !path.try_exists()?;
     let tmp = if fresh {
         Some(tempfile::NamedTempFile::new_in(
@@ -197,6 +200,9 @@ pub fn save(path: &Path, state: &State, previous: u64) -> Result<()> {
         )?;
     } else if tx.table_exists(None, "task_catalog")? {
         tx.execute("DELETE FROM task_catalog", [])?;
+    }
+    if let Some(before) = old {
+        task_events::record(&tx, before, b)?;
     }
     for name in LISTS.into_iter().chain(["seen"]) {
         sync_rows(&tx, name, &b[name])?;

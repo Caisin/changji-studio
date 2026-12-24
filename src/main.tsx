@@ -133,7 +133,8 @@ import { Chat, ChatNotice } from './Chat'
 import { MessageCircle } from 'lucide-react'
 import { Directory, Nearby, MemberPicker, available as availableDevices } from './Members'
 import { DiscoverButton } from './Lan'
-import { command } from './lanApi'
+import { command, type TaskAlert } from './lanApi'
+import { TASK_ROOM, TaskPopup } from './TaskInbox'
 import { memberPages } from './workspaceAccess'
 import { useSharedWorkspace, RightsSummary, type Rights } from './ProjectRights'
 import { LanPage, useLan, ProjectInvite, MemberPanel, PermissionPage } from './Lan'
@@ -252,7 +253,14 @@ function Avatar({ name, i }: { name: string; i: number }) {
     </span>
   )
 }
-type Workspace = { joined: boolean; hostId: string; initial: Page; sample?: boolean }
+type Workspace = {
+  joined: boolean
+  hostId: string
+  initial: Page
+  sample?: boolean
+  alert?: TaskAlert
+  launch?: number
+}
 function WorkspaceRoot() {
   const lan = useLan()
   const [workspace, open] = useState<Workspace>(() => ({
@@ -272,7 +280,20 @@ function WorkspaceRoot() {
     : undefined
   return (
     <App
-      key={JSON.stringify([remote?.id, workspace.initial, remote?.online])}
+      key={JSON.stringify([remote?.id, workspace.initial, remote?.online, workspace.launch])}
+      target={workspace.alert}
+      consume={() => open((prev) => ({ ...prev, alert: undefined }))}
+      onTaskAlert={(alert) => {
+        if (!workspace.joined && alert.host) lastLocal.current = 'chat'
+        navigate({
+          joined: !!alert.host,
+          hostId: alert.host || workspace.hostId,
+          initial: 'chat',
+          sample: false,
+          alert,
+          launch: (workspace.launch || 0) + 1,
+        })
+      }}
       lan={lan}
       remote={remote}
       initial={workspace.initial}
@@ -293,6 +314,9 @@ function WorkspaceRoot() {
   )
 }
 function App({
+  target,
+  consume,
+  onTaskAlert,
   remote,
   lan,
   initial,
@@ -300,6 +324,9 @@ function App({
   join,
   leave,
 }: {
+  target?: TaskAlert
+  consume: () => void
+  onTaskAlert: (alert: TaskAlert) => void
   remote?: { id: string; name: string; online: boolean }
   lan: ReturnType<typeof useLan>
   initial: Page
@@ -311,7 +338,7 @@ function App({
   const [page, setPage] = useState<Page>(initial),
     [shareByMember, showShare] = useState(false),
     [shareId, selectPerson] = useState(''),
-    [chatId, setChat] = useState(''),
+    [chatId, setChat] = useState(target ? TASK_ROOM : ''),
     [localDb, setDb] = useState<DB>(empty),
     [example, setExample] = useState(false),
     [root, setRoot] = useState(''),
@@ -408,7 +435,7 @@ function App({
             (!v.db && localStorage.getItem('mode') !== 'real')))
       apply(v, show)
       if (sample !== undefined) localStorage.setItem('mode', show ? 'demo' : 'real')
-      go('home')
+      go(target ? 'chat' : 'home')
       setClip(null)
     } catch (e) {
       setError(String(e))
@@ -632,7 +659,7 @@ function App({
   useEffect(() => {
     if (!remote)
       start(sample).then(() => {
-        if (initial !== 'home' && initial !== 'invite' && initial !== 'mine') go(initial)
+        if (!target && initial !== 'home' && initial !== 'invite' && initial !== 'mine') go(initial)
       })
     const interval = window.setInterval(() => setClock(today()), 30000)
     const routeChatDrag = chatDragRouter()
@@ -742,6 +769,55 @@ function App({
       attach: false,
     })
   const inspectTask = (t: Task) => edit({ type: 'task', t: { ...t } })
+  const messageCount = (lan.status?.unread || 0) + (lan.status?.taskInbox?.unread || 0)
+  function openAlert(item: TaskAlert) {
+    if (item.host && !lan.status?.online) return toast('请先上线，再打开协作任务')
+    if (item.host && !lan.status?.hosts?.some((h) => h.id === item.host))
+      return toast('未找到该工作室，请确认项目授权')
+    onTaskAlert(item)
+  }
+  // A notification is a pointer, never a source of task data or permissions.
+  // Remount into the addressed studio and wait for a fresh, scoped snapshot.
+  useEffect(() => {
+    if (!target) return
+    const fail = (message: string) => {
+      consume()
+      toast(message)
+    }
+    if (page !== 'chat' || chatId !== TASK_ROOM) {
+      consume()
+      return
+    }
+    if (target.host !== (remote?.id || '')) return fail('工作室已变更，请重新打开通知')
+    if (remote) {
+      if (!remote.online || shared.error) return fail(shared.error || '主机离线，请稍后重试')
+      if (!shared.data || editorScope !== scopeKey) return
+    } else {
+      if (error) return fail(error)
+      if (!ready) return
+    }
+    const t = db.tasks.find((row) => row.pid === target.pid && row.id === target.task)
+    const p = find(target.pid)
+    if (!t || !p || p.stage === 'discard' || (remote && !shared.data?.mine.includes(t.id)))
+      return fail('任务已移除、转交或不再有访问权限')
+    consume()
+    inspectTask(t)
+    if (target.unread)
+      void command('chat_task_read', { seq: target.seq })
+        .then(lan.refresh)
+        .catch(() => toast('任务已打开，未能保存已读状态'))
+  }, [
+    target,
+    ready,
+    error,
+    shared.data,
+    shared.error,
+    editorScope,
+    scopeKey,
+    remote?.online,
+    page,
+    chatId,
+  ])
   function assignTask(pid: string) {
     const p = pid ? assignable.find((x) => x.id === pid) : assignable[0]
     if (!p) return toast('请选择可派单的制作中项目，剧本池中的项目请先分配导演')
@@ -823,7 +899,7 @@ function App({
           <>
             {pages[key]}
             {key === 'work' && pendingCount > 0 && <small>{pendingCount}</small>}
-            {key === 'chat' && !!lan.status?.unread && <small>{lan.status.unread}</small>}
+            {key === 'chat' && messageCount > 0 && <small>{messageCount}</small>}
             {key === 'lan' && lan.status?.online && (
               <span
                 className="lanDot on"
@@ -2551,7 +2627,7 @@ function App({
             deliverTask(original)
           }}
         >
-          提交任务
+          {t.submission ? '重新提交' : '提交任务'}
         </button>
       )
       const result = <ResultView task={t} admin={!remote} toast={toast} />
@@ -3318,6 +3394,7 @@ function App({
               <Chat
                 db={remote ? empty() : db}
                 status={lan.status}
+                openTask={openAlert}
                 initial={chatId}
                 onRoom={setChat}
                 toast={toast}
@@ -3441,6 +3518,9 @@ function App({
             go('chat')
           }}
         />
+      )}
+      {native && !example && !editor && !(page === 'chat' && chatId === TASK_ROOM) && (
+        <TaskPopup feed={lan.status?.taskInbox} open={openAlert} />
       )}
       {busy && <div className="working">处理中…</div>}
       {note && (

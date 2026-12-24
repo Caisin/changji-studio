@@ -1,3 +1,5 @@
+import { TaskRoom, TaskInbox, TASK_ROOM } from './TaskInbox'
+import type { TaskAlert } from './lanApi'
 import { useMemo, useState, useEffect, useRef, lazy, Suspense } from 'react'
 import {
   MessagesSquare,
@@ -69,6 +71,7 @@ function excerpt(m: Quote) {
   return m.file ? (m.file.folder ? '[目录] ' : '[文件] ') + m.file.name : preview(m.text || '')
 }
 export function Chat({
+  openTask,
   status,
   db,
   initial,
@@ -79,6 +82,7 @@ export function Chat({
 }: {
   status?: Status
   db: DB
+  openTask: (item: TaskAlert) => void
   initial: string
   onRoom: (s: string) => void
   toast: Toast
@@ -130,6 +134,13 @@ export function Chat({
     id === me ? '我' : lookup.get(id)?.label || r.people[id] || '成员'
   const caption = (r: Room) => r.title || label(Object.keys(r.people).find((k) => k !== me) ?? '', r)
   const room = rooms.find((r) => r.id === initial)
+  const feed = status?.taskInbox
+  const showTasks =
+    feed &&
+    (tab === '全部' || (tab === '未读' && feed.unread > 0)) &&
+    ('任务通知 ' + (feed.last?.title || '') + ' ' + (feed.last?.project || ''))
+      .toLowerCase()
+      .includes(keyword.trim().toLowerCase())
   const filteredRooms = useMemo(
     () =>
       rooms
@@ -229,6 +240,9 @@ export function Chat({
               </button>
             ))}
           </div>
+          {showTasks && (
+            <TaskRoom feed={feed} active={initial === TASK_ROOM} select={() => onRoom(TASK_ROOM)} />
+          )}
           <Paged items={filteredRooms} scope={keyword + tab}>
             {(r) => (
               <button
@@ -259,11 +273,13 @@ export function Chat({
               </button>
             )}
           </Paged>
-          {!filteredRooms.length && (
+          {!showTasks && !filteredRooms.length && (
             <p>{keyword ? '没有匹配的会话' : '暂无' + (tab === '全部' ? '' : tab) + '会话'}</p>
           )}
         </div>
-        {room ? (
+        {initial === TASK_ROOM ? (
+          <TaskInbox feed={feed} open={openTask} refresh={refresh} />
+        ) : room ? (
           <Thread
             version={status?.chatRevision}
             key={room.id}

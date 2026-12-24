@@ -1768,3 +1768,174 @@ fn task_delivery_checks_grants_revision_and_persists_attachment() -> Result<()> 
     assert!(other_store.restore_checked(backup.path()).is_err());
     Ok(())
 }
+
+#[test]
+fn task_alerts_follow_grants_retry_and_open_by_workspace() -> Result<()> {
+    let (home, mut store, mut db, _) = crate::tests::fixture()?;
+    db["projects"][0]["dir"] = json!("d0");
+    db["projects"][0]["stage"] = json!("active");
+    db["members"] = json!([{"id":"m1","group":"a0","name":"夏雨"},{"id":"m2","group":"a0","name":"方舟"},{"id":"m3","group":"a0","name":"周可"}]);
+    db["tasks"] = json!([{"id":"t1","assignee":"m1","helpers":["m2"],"pid":"p1","group":"a0","day":"2026-01-01","step":"首集顺场","notes":"交付说明不要在消息中泄露","done":false}]);
+    store.commit(db, None, None)?;
+    let host = node(home.path())?;
+    let a = tempfile::tempdir()?;
+    let b = tempfile::tempdir()?;
+    let c = tempfile::tempdir()?;
+    let owner = node(a.path())?;
+    let helper = node(b.path())?;
+    let other = node(c.path())?;
+    host.config.lock().unwrap().online = true;
+    for (client, mid) in [(&owner, "m1"), (&helper, "m2"), (&other, "m3")] {
+        client.config.lock().unwrap().online = true;
+        host.config.lock().unwrap().save(Contact {
+            id: client.key.id.clone(),
+            alias: "设备".into(),
+            member: mid.into(),
+            access: 0,
+            inbox: false,
+        })?;
+        chat_route(client, &host)?;
+    }
+    let inbox = |n: &Arc<Lan>| n.action("chat_task_inbox", json!({}), vec![]);
+    host.deliver_alerts(&owner.key.id)?;
+    assert!(inbox(&owner)?.as_array().unwrap().is_empty());
+    host.invite_action(
+        "add_members",
+        &json!({"pid":"p1","members":["m1","m2","m3"]}),
+    )?;
+    // Host is not in this device's joined list yet. Verify the reverse handshake.
+    chat_route(&host, &owner)?;
+    host.deliver_alerts(&owner.key.id)?;
+    let first = inbox(&owner)?;
+    assert_eq!(first[0]["kind"], "assigned");
+    assert_eq!(first[0]["host"], host.key.id);
+    assert_eq!(first[0]["task"], "t1");
+    assert_eq!(first[0]["pid"], "p1");
+    assert_eq!(first[0]["detail"], "负责人");
+    assert!(!first.to_string().contains("交付说明"));
+    assert_eq!(owner.status()["taskInbox"]["unread"], 1);
+    let mut edit = store.load()?.db;
+    edit["tasks"][0]["notes"] = json!("仅备注");
+    store.commit(edit, None, None)?;
+    // Lost transport receipt, then replay. Inbox remains unique.
+    rusqlite::Connection::open(store.path())?.execute("DELETE FROM task_ack", [])?;
+    host.deliver_alerts(&owner.key.id)?;
+    assert_eq!(inbox(&owner)?, first);
+    owner.action("chat_task_read", json!({"seq":first[0]["seq"]}), vec![])?;
+    assert_eq!(owner.status()["taskInbox"]["unread"], 0);
+    chat_route(&host, &other)?;
+    host.deliver_alerts(&other.key.id)?;
+    assert_eq!(inbox(&other)?, json!([]));
+    let submit = || -> Result<()> {
+        let view = owner.action("shared_view", json!({"id":host.key.id}), vec![])?;
+        owner.action("task_submit",json!({"id":host.key.id,"task":"t1","pid":"p1","rev":view["rev"],"text":"第一版","location":""}),vec![])?;
+        host.deliver_alerts("")?;
+        Ok(())
+    };
+    submit()?;
+    let submitted = inbox(&host)?;
+    assert_eq!(submitted[0]["kind"], "submitted");
+    assert_eq!(submitted[0]["host"], "");
+    assert_eq!(submitted[0]["detail"], "夏雨");
+    let mut edit = store.load()?.db;
+    edit["tasks"][0]["submission"]["feedback"] = json!("调整节奏");
+    store.commit(edit, None, None)?;
+    chat_route(&host, &owner)?;
+    host.deliver_alerts(&owner.key.id)?;
+    assert_eq!(inbox(&owner)?[0]["kind"], "returned");
+    assert_eq!(inbox(&owner)?[0]["detail"], "调整节奏");
+    submit()?;
+    let mut edit = store.load()?.db;
+    edit["tasks"][0]["done"] = json!(true);
+    store.commit(edit, None, None)?;
+    host.deliver_alerts(&owner.key.id)?;
+    assert_eq!(inbox(&owner)?[0]["kind"], "approved");
+    assert_eq!(inbox(&host)?.as_array().unwrap().len(), 2);
+    // Mark only the first snapshot read, preserving a newer submission.
+    host.action(
+        "chat_task_read",
+        json!({"all":true,"seq":submitted[0]["seq"]}),
+        vec![],
+    )?;
+    assert_eq!(host.status()["taskInbox"]["unread"], 1);
+    assert_eq!(
+        host.action(
+            "chat_task_inbox",
+            json!({"query":"顺场","unread":true}),
+            vec![]
+        )?
+        .as_array()
+        .unwrap()
+        .len(),
+        1
+    );
+    assert_eq!(
+        host.action("chat_task_inbox", json!({"query":"不存在"}), vec![])?,
+        json!([])
+    );
+    // A second host process resumes the helper's missed messages after restart.
+    let reopened = node(home.path())?;
+    reopened.config.lock().unwrap().online = true;
+    chat_route(&helper, &reopened)?;
+    chat_route(&reopened, &helper)?;
+    reopened.beacon(Ipv4Addr::LOCALHOST, helper.announcement(false)?.as_bytes())?;
+    reopened.schedule_alerts();
+    for _ in 0..100 {
+        if helper.status()["taskInbox"]["unread"] == 3 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let cards = inbox(&helper)?;
+    assert_eq!(cards.as_array().unwrap().len(), 3);
+    assert_eq!(cards[2]["detail"], "协作成员");
+    assert_eq!(cards[1]["kind"], "returned");
+    assert_eq!(cards[0]["kind"], "approved");
+    // Remove the grant while a new task waits for delivery.
+    let mut edit = store.load()?.db;
+    edit["tasks"].as_array_mut().unwrap().push(json!({"id":"t2","pid":"p1","group":"a0","assignee":"m2","day":"2026-02-03","done":false,"notes":""}));
+    store.commit(edit, None, None)?;
+    let rights = helper.action("shared_view", json!({"id":reopened.key.id}), vec![])?["rights"]
+        ["p1"]
+        .clone();
+    reopened.action(
+        "batch_rights",
+        json!({"member":"m2","projects":[{"id":"p1","before":rights}],"revoke":true}),
+        vec![],
+    )?;
+    reopened.deliver_alerts(&helper.key.id)?;
+    assert_eq!(inbox(&helper)?, cards);
+    Ok(())
+}
+
+#[test]
+fn task_alerts_only_follow_committed_role_changes() -> Result<()> {
+    let (_home, mut store, mut db, _) = crate::tests::fixture()?;
+    db["projects"][0]["dir"] = json!("d0");
+    db["projects"][0]["stage"] = json!("active");
+    db["members"] =
+        json!([{"id":"m1","group":"a0","name":"小雨"},{"id":"m2","group":"a0","name":"小方"}]);
+    db["tasks"] = json!([{"id":"t1","assignee":"m1","helpers":["m2"],"pid":"p1","group":"a0","day":"2026-01-01","done":false,"notes":""}]);
+    store.commit(db, None, None)?;
+    let db = rusqlite::Connection::open(store.path())?;
+    let pending = || -> Result<Vec<String>> {
+        let mut q = db.prepare(
+            "SELECT recipient||'/'||(payload->>'detail') FROM task_events ORDER BY recipient",
+        )?;
+        let rows = q
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    };
+    assert_eq!(pending()?, ["m1/负责人", "m2/协作成员"]);
+    let mut edit = store.load()?.db;
+    edit["tasks"][0]["assignee"] = json!("m2");
+    edit["tasks"][0]["helpers"] = json!([]);
+    db.execute_batch("CREATE TRIGGER simulated_failure BEFORE DELETE ON tasks BEGIN SELECT RAISE(ABORT,'rollback');END;")?;
+    assert!(store.commit(edit.clone(), None, None).is_err());
+    assert_eq!(pending()?, ["m1/负责人", "m2/协作成员"]);
+    db.execute_batch("DROP TRIGGER simulated_failure")?;
+    store.commit(edit, None, None)?;
+    assert_eq!(pending()?, ["m2/负责人"]);
+    Ok(())
+}

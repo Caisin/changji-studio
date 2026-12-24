@@ -2,7 +2,21 @@ import { directory } from './studios'
 import { invoke } from '@tauri-apps/api/core'
 export type Grant = { id: string; alias: string; member: string; inbox: boolean; access: number }
 export type Peer = { id: string; name?: string; ip?: string; grant?: Grant }
+export type TaskAlert = {
+  host: string
+  studio: string
+  task: string
+  pid: string
+  title: string
+  project: string
+  time: number
+  detail: string
+  kind: 'assigned' | 'submitted' | 'approved' | 'returned'
+  seq: number
+  unread: boolean
+}
 export type Status = {
+  taskInbox?: { seq: number; latest?: number; unread: number; last?: Omit<TaskAlert, 'seq' | 'unread'> }
   chatRevision?: number
   notice?: { seq: number; room: string; priority: number }
   unread?: number

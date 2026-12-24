@@ -18,6 +18,7 @@ mod lan;
 mod recovery;
 mod storage;
 mod studios;
+mod task_events;
 use studios::App;
 mod validation;
 type Response<T> = std::result::Result<T, String>;
@@ -352,7 +353,13 @@ impl Store {
         } else {
             None
         };
-        storage::save(&self.path(), &state, rev).context("保存工作室失败，未清理原文件")?;
+        storage::save_changes(
+            &self.path(),
+            &state,
+            rev,
+            restore.is_none().then_some(&old.db),
+        )
+        .context("保存工作室失败，未清理原文件")?;
         for p in clean {
             if fs::remove_file(&p).is_ok() {
                 for d in p.ancestors().skip(1).take(2) {

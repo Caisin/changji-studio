@@ -63,13 +63,16 @@ impl Lan {
         let result = ch.recv()?;
         Ok((ch, result))
     }
-    fn hello(&self, ip: Ipv4Addr, expected: Option<&str>) -> Result<Value> {
+    pub(super) fn hello(&self, ip: Ipv4Addr, expected: Option<&str>) -> Result<Value> {
         let mut ch = self.connect(ip, expected)?;
-        ch.send(json!({"op":"hello","chat":2,"sender":self.config.lock().unwrap().name}))?;
+        ch.send(
+            json!({"op":"hello","chat":2,"taskAlerts":1,"sender":self.config.lock().unwrap().name}),
+        )?;
         let mut response = ch.recv()?;
         self.remember(ip, &ch.peer, text(&response, "name")?)?;
         if let Some(s) = self.peers.lock().unwrap().get_mut(&ch.peer) {
             s.modern = response["chat"] == 2;
+            s.task_alerts = response["taskAlerts"] == 1;
         }
         if response["tasks"] == true {
             self.access.lock().unwrap().remember_host(

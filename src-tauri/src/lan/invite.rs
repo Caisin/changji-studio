@@ -220,6 +220,13 @@ impl Access {
         }
         self.insert(&join_key, &pid, "", peer, name, 0)
     }
+    pub(super) fn task_grants(&self, peer: &str, mid: &str) -> HashSet<&str> {
+        self.passes
+            .values()
+            .filter(|p| p.grants(peer, mid))
+            .map(|p| p.project.as_str())
+            .collect()
+    }
     pub fn has(&self, id: &str, member: &str) -> bool {
         self.passes.values().any(|p| p.grants(id, member))
     }

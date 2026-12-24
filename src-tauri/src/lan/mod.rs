@@ -20,12 +20,14 @@ mod hub;
 pub(crate) use hub::Hub;
 mod invite;
 mod sharing;
+mod task_notices;
 mod tray;
 mod wire;
 pub use tray::{close, refresh, reveal, setup};
 const PORT: u16 = 46271;
 const TTL: u64 = 14;
 struct Seen {
+    task_alerts: bool,
     modern: bool,
     ip: Ipv4Addr,
     name: String,
@@ -42,6 +44,7 @@ pub struct Lan {
     access: Mutex<invite::Access>,
     chat: Mutex<rusqlite::Connection>,
     sending: Mutex<HashSet<String>>,
+    alert_worker: std::sync::atomic::AtomicBool,
     turn: AtomicUsize,
     chat_revision: AtomicUsize,
     chat_upload: Mutex<Option<chat::Upload>>,
@@ -119,6 +122,7 @@ impl Lan {
             access: Mutex::new(invite::Access::open(&home)?),
             chat: Mutex::new(chat::open(&home)?),
             sending: Mutex::new(HashSet::new()),
+            alert_worker: Default::default(),
             turn: AtomicUsize::new(0),
             chat_revision: AtomicUsize::new(1),
             chat_upload: Mutex::new(None),
@@ -165,10 +169,12 @@ impl Lan {
             seen.retain(|_, v| v.at.elapsed().as_secs() < TTL);
             ensure!(seen.len() < 1024, "局域网设备列表已满");
         }
+        let task_alerts = seen.get(id).is_some_and(|s| s.task_alerts);
         let modern = seen.get(id).is_some_and(|s| s.modern);
         seen.insert(
             id.into(),
             Seen {
+                task_alerts,
                 modern,
                 ip,
                 name,
@@ -207,7 +213,7 @@ impl Lan {
         drop(config);
         drop(access);
         let (unread, queued) = self.chat_counts();
-        json!({"chatRevision":self.chat_revision.load(SeqCst),"notice":self.chat_notice(),"unread":unread,"queued":queued,"pending":profile["pending"],"hosts":profile["hosts"],"id":self.key.id,"name":profile["name"],"online":profile["online"],"ips":interfaces().into_iter().map(|v|v.0).collect::<Vec<_>>(),
+        json!({"taskInbox":self.alert_summary(),"chatRevision":self.chat_revision.load(SeqCst),"notice":self.chat_notice(),"unread":unread,"queued":queued,"pending":profile["pending"],"hosts":profile["hosts"],"id":self.key.id,"name":profile["name"],"online":profile["online"],"ips":interfaces().into_iter().map(|v|v.0).collect::<Vec<_>>(),
         "peers":peers,"events":*self.events.lock().unwrap(),"progress":*self.progress.lock().unwrap(),"changes":self.changes.load(SeqCst)})
     }
     fn announcement(&self, discover: bool) -> Result<String> {
@@ -215,7 +221,7 @@ impl Lan {
         let cfg = self.config.lock().unwrap();
         ensure!(cfg.online, "请先上线再发现成员");
         Ok(
-            json!({"protocol":"changji-1","chat":2,"id":self.key.id,"name":cfg.name,"discover":discover,"routed":routed})
+            json!({"protocol":"changji-1","chat":2,"taskAlerts":1,"id":self.key.id,"name":cfg.name,"discover":discover,"routed":routed})
                 .to_string(),
         )
     }
@@ -241,6 +247,7 @@ impl Lan {
         self.remember(ip, id, text(&v, "name")?)?;
         if let Some(s) = self.peers.lock().unwrap().get_mut(id) {
             s.modern = v["chat"] == 2;
+            s.task_alerts = v["taskAlerts"] == 1;
         }
         if v["routed"] == true {
             self.remember_route(id);
@@ -259,6 +266,7 @@ impl Lan {
             self.remember(ip, &peer, text(&req, "sender")?)?;
             if let Some(s) = self.peers.lock().unwrap().get_mut(&peer) {
                 s.modern = req["chat"] == 2;
+                s.task_alerts = req["taskAlerts"] == 1;
             }
             let access = self.access.lock().unwrap();
             let cfg = self.config.lock().unwrap();
@@ -274,10 +282,13 @@ impl Lan {
                 Some(c) => self.viewer(c)?.root(),
                 None => 0,
             };
-            return ch.send(json!({"chat":2,"studio":self.studio_label(&name),"name":name,"access":level,"inbox":inbox,"tasks":has}));
+            return ch.send(json!({"chat":2,"taskAlerts":1,"studio":self.studio_label(&name),"name":name,"access":level,"inbox":inbox,"tasks":has}));
         }
         if matches!(op, "chat" | "chat_batch" | "chat_offer" | "chat_receipt") {
             return ch.send(self.receive_chat(&peer, &req)?);
+        }
+        if op == "task_alerts" {
+            return ch.send(self.receive_task_alerts(&peer, ip, &req, epoch)?);
         }
         if op == "task_submit" {
             return self.serve_delivery(ch, req, epoch);

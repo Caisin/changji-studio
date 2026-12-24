@@ -44,6 +44,8 @@ pub(super) fn open(home: &Path) -> Result<Connection> {
     let db = Connection::open(home.join("conversations.sqlite3"))?;
     db.busy_timeout(Duration::from_secs(3))?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+ CREATE TABLE IF NOT EXISTS task_inbox(seq INTEGER PRIMARY KEY,host TEXT NOT NULL,event TEXT NOT NULL,card TEXT NOT NULL,unread INTEGER NOT NULL DEFAULT 1,UNIQUE(host,event));
+ CREATE INDEX IF NOT EXISTS task_unread ON task_inbox(seq) WHERE unread=1;
  CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, info TEXT NOT NULL, unread INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, room TEXT NOT NULL REFERENCES rooms(id),sender TEXT NOT NULL,body TEXT NOT NULL,card TEXT NOT NULL,created INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS history ON messages(room,seq);
@@ -119,6 +121,7 @@ impl Lan {
     pub(super) fn chat_action(&self, op: &str, v: &Value, chosen: &[PathBuf]) -> Result<Value> {
         let me = &self.key.id;
         match op {
+            "chat_task_inbox" | "chat_task_read" => self.task_inbox(op, v),
             "chat_confirm" => self.confirm(text(v, "id")?),
             "chat_paste" => self.paste(v, chosen),
             "chat_drop" => {
